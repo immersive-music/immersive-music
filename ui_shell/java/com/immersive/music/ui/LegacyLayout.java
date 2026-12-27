@@ -1293,9 +1293,9 @@ final class LegacyLayout {
         // 6.5.20：收藏位置（每个音源各自一份）——从设置页搬到这里，点一下弹出歌单列表。
         final boolean localSrc = state != null && state.sourceIndex == 3;
         final String fpl = state == null || state.favPosLabel == null || state.favPosLabel.isEmpty()
-                ? "我喜欢" : state.favPosLabel;
+                ? "默认喜欢" : state.favPosLabel;
         // 6.5.95：本地音源时这一行变成「本地目录」入口（SAF 文件夹选择器）
-        final TextView favRow = marqueeLabelRaw(ctx, localSrc ? "本地目录：点此添加" : "收藏位置：" + fpl,
+        final TextView favRow = marqueeLabelRaw(ctx, localSrc ? state.localFolderLabel() : "收藏位置：" + fpl,
                 12f, C_TEXT_DIM, false);
         favRow.setGravity(Gravity.CENTER_VERTICAL);
         favRow.setPadding(D(ctx, 10f), 0, D(ctx, 10f), 0);
@@ -1303,6 +1303,7 @@ final class LegacyLayout {
         favRow.setSingleLine(true);
         click(favRow, localSrc ? "localpage.open" : "favpos.pick");   // 6.7.35：本地源改成打开目录管理页
         addChild(mine, favRow, 0, D(ctx, 34f), w, D(ctx, 30f));
+        out.register(PanelView.ROLE_FAV_POS, favRow);
 
         final boolean logged = state != null && state.loggedIn;
         if (!logged) {
@@ -1312,7 +1313,7 @@ final class LegacyLayout {
             login.setGravity(Gravity.CENTER);
             login.setPadding(D(ctx, 10f), 0, D(ctx, 10f), 0);
             login.setBackground(bg(C_ACCENT, D(ctx, 10f)));
-            click(login, "login.qr");
+            click(login, "login.qr=" + state.sourceIndex);
             addChild(mine, login, 0, btnY, w, D(ctx, 44f));
             out.register(PanelView.ROLE_LOGIN, login);
 
@@ -1473,6 +1474,10 @@ final class LegacyLayout {
         } else if ("accounts".equals(kind)) {
             title = "账号管理";
             closeAction = "accountpage.close";
+            closeIcon = "chevron-left";
+        } else if ("local".equals(kind)) {
+            title = "本地目录";
+            closeAction = "localpage.close";
             closeIcon = "chevron-left";
         } else if ("settings".equals(kind)) {
             title = "设置";
@@ -2022,6 +2027,32 @@ final class LegacyLayout {
         return box;
     }
 
+    /** 6.7.49：原地刷新 3D 歌词颜色色块的选中描边，不重建面板、不丢滚动位置。 */
+    static void refreshWorldColorSwatches(View root, int selIdx) {
+        if (root == null) return;
+        final Object tag = root.getTag();
+        if (tag instanceof String && ((String) tag).startsWith("wcolor:")) {
+            try {
+                final int idx = Integer.parseInt(((String) tag).substring("wcolor:".length()).trim());
+                final int color = WORLD_COLOR_PRESETS[Math.max(0, Math.min(WORLD_COLOR_PRESETS.length - 1, idx))];
+                final Context ctx = root.getContext();
+                if (idx == selIdx) {
+                    root.setBackground(bgStroke(mix(C_RAISE, color, 0.22f), D(ctx, 16f),
+                            C_ACCENT, Math.max(2, D(ctx, 2.4f))));
+                    root.invalidate();
+                } else {
+                    root.setBackground(null);
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (root instanceof ViewGroup) {
+            final ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                refreshWorldColorSwatches(g.getChildAt(i), selIdx);
+            }
+        }
+    }
+
     private static void updateColorPreview(View preview, int hue, int sat) {
         try {
             final int seed = android.graphics.Color.HSVToColor(new float[]{
@@ -2314,6 +2345,12 @@ final class LegacyLayout {
                         UiShell.sheetOpacityChanged(pct, committed);
                     }
                 });
+        addLayerOpacity(ctx, opacity, "提示不透明度", UiShell.hintOpacity(),
+                new OpacitySetter() {
+                    @Override public void onOpacity(int pct, boolean committed) {
+                        UiShell.hintOpacityChanged(pct, committed);
+                    }
+                });
 
         addActionRow(play, ctx, "音效与混音", "audiopage.open");
         addCacheSliderRow(play, ctx, state.cacheNext);
@@ -2544,6 +2581,7 @@ final class LegacyLayout {
         for (int wci = 0; wci < WORLD_COLOR_PRESETS.length; wci++) {
             final View wsw = colorSwatch(ctx, WORLD_COLOR_PRESETS[wci],
                     wci == state.wColorIndex, "world.color=" + wci);
+            wsw.setTag("wcolor:" + wci);
             wsw.setContentDescription(Lang.t(WORLD_COLOR_NAMES[wci]));
             wcRow.addView(wsw, new LinearLayout.LayoutParams(0, D(ctx, 44f), 1f));
         }

@@ -73,6 +73,9 @@ final class MonetPalette {
             sMonetSeed = sPrefs.getInt("monet_seed", DEFAULT_SEED);
         } catch (Throwable ignored) {
         }
+        // 6.7.49：读回持久化配置后必须重算 sSeed 与派生色板，否则启动时仍是默认琥珀色，
+        // 要点一次预设触发 recompute() 才生效。
+        recompute();
         applyToLegacy();
     }
 

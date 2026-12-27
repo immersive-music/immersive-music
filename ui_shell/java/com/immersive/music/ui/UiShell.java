@@ -84,6 +84,7 @@ public final class UiShell {
     private static int sAlphaPct = 85; // 面板背景不透明度（Backend 持久化）
     private static int sContentAlphaPct = 100; // 控件/内容区域不透明度（UI prefs）
     private static int sSheetAlphaPct = 100;   // 滑层区域不透明度（UI prefs）
+    private static int sHintAlphaPct = 95;     // 左下角提示条不透明度（20..100）
     private static final String PREFS_LAYERS = "nightdeck_layers";
     private static final String PREFS_FLOAT = "nightdeck_float";
     private static final String PREFS_LYRIC = "nightdeck_lyric";
@@ -743,6 +744,13 @@ public final class UiShell {
         if (sRoot != null) bindState();
     }
 
+    /** 6.7.49：由后端 100ms tick 推送的「世界正在渲染」状态，供门控区分进世界加载页与游戏内菜单。 */
+    private static volatile boolean sWorldPresentUi;
+    private static int sMenuBase = 1;   // 0 = 世界外主菜单态；1 = 游戏内/未确认态（默认保守隐藏）
+    public static void setWorldPresentUi(boolean present) {
+        sWorldPresentUi = present;
+    }
+
     /** 收藏位置候选歌单（我喜欢 + 该源歌单）。 */
     public static void setFavPick(String[] names, int cur) {
         sState.favPickNames = names == null ? new String[0] : names;
@@ -1382,7 +1390,9 @@ public final class UiShell {
     public static void setWorld(int mask, int distPct, int liftPct, int pxPct,
                                 int adaptPct, int delayPct, int glowPct, int groundGlow,
                                 int colorIdx) {
-        sState.wColorIndex = Math.max(0, Math.min(6, colorIdx));
+        final int nextColorIdx = Math.max(0, Math.min(6, colorIdx));
+        final boolean colorChanged = sState.wColorIndex != nextColorIdx;
+        sState.wColorIndex = nextColorIdx;
         sState.w3dOn = (mask & 1) != 0;
         sState.wFollow = (mask & 4) != 0;
         sState.wFollowV = (mask & 8) != 0;
@@ -1406,6 +1416,9 @@ public final class UiShell {
         sState.wAdaptPct = clampPct(adaptPct);
         sState.wDelayPct = clampPct(delayPct);
         sState.wGlowPct = clampPct(glowPct);
+        if (colorChanged && sPanel != null) {
+            LegacyLayout.refreshWorldColorSwatches(sPanel, nextColorIdx);
+        }
         if (sPanelView != null) FormState.bind(sPanelView, sState);
     }
     /** 3D 歌词方案：0 本项目 / 1 上游。 */
@@ -1548,6 +1561,22 @@ public final class UiShell {
         return Math.max(35, Math.min(100, sSheetAlphaPct));
     }
 
+    static int hintOpacity() {
+        return Math.max(20, Math.min(100, sHintAlphaPct));
+    }
+
+    static void hintOpacityChanged(int pct, boolean committed) {
+        sHintAlphaPct = Math.max(20, Math.min(100, pct));
+        if (sHintView != null) {
+            try { sHintView.setAlpha(sHintAlphaPct / 100f); } catch (Throwable ignored) {}
+        }
+        if (committed) {
+            sActions++;
+            saveLayerPrefs();
+            Native.log("UiShell: 提示不透明度 -> " + sHintAlphaPct + "%");
+        }
+    }
+
     /** 控件/内容区域透明度：只压直接内容子 View，背景和滑层各自独立。 */
     static void contentOpacityChanged(int pct, boolean committed) {
         sContentAlphaPct = clampOpacity(pct);
@@ -1576,9 +1605,11 @@ public final class UiShell {
                     ctx.getSharedPreferences(PREFS_LAYERS, Context.MODE_PRIVATE);
             sContentAlphaPct = Math.max(35, Math.min(100, p.getInt("content", 100)));
             sSheetAlphaPct = Math.max(35, Math.min(100, p.getInt("sheet", 100)));
+            sHintAlphaPct = Math.max(20, Math.min(100, p.getInt("hint", 95)));
         } catch (Throwable t) {
             sContentAlphaPct = 100;
             sSheetAlphaPct = 100;
+            sHintAlphaPct = 95;
         }
     }
 
@@ -1587,7 +1618,7 @@ public final class UiShell {
         try {
             sActivity.getSharedPreferences(PREFS_LAYERS, Context.MODE_PRIVATE)
                     .edit().putInt("content", sContentAlphaPct)
-                    .putInt("sheet", sSheetAlphaPct).apply();
+                    .putInt("sheet", sSheetAlphaPct).putInt("hint", sHintAlphaPct).apply();
         } catch (Throwable ignored) {}
     }
 
@@ -2238,10 +2269,20 @@ public final class UiShell {
         //   2) 开了「离开世界继续播放」：只有暂停页保持显示，容器/聊天/设置等其他界面照样隐藏。
         //   （之前 menuHide 也带了 !continueOutsideWorld，导致开箱子不再隐藏 —— 6.7.40 修。）
         final boolean onPauseScreen = (ps == 1);
+        // 6.7.49：维护最近一次非加载基态——游戏刚启动时默认为 INGAME(1)，冷启动加载页仍隐藏；
+        // 到达主菜单（mn==0, ps==0, !worldPresent）后记为 OUTSIDE(0)。
+        if (ps == 1 || sWorldPresentUi || container) {
+            sMenuBase = 1;
+        } else if (mn == 0) {
+            sMenuBase = 0;
+        }
         final boolean pauseHide = sState.hideOnContainer && onPauseScreen
                 && !sState.continueOutsideWorld;
+        // 双开「离开世界继续播放 + 打开容器/暂停页隐藏」时：从主菜单进入世界的加载进度页保持显示 UI。
+        final boolean worldEnterLoadPage = sState.continueOutsideWorld && !onPauseScreen && sMenuBase == 0;
         final boolean menuHide = sState.hideOnContainer && (mn == 1)
-                && (sState.continueOutsideWorld ? !onPauseScreen : true);
+                && (sState.continueOutsideWorld ? !onPauseScreen : true)
+                && !worldEnterLoadPage;
         final boolean open = pauseHide || container || menuHide;
         if (open == sGuiHidden) {
             sGuiHits = 0;
@@ -2391,7 +2432,12 @@ public final class UiShell {
 
     /** 6.7.35：本地目录管理页（开/关）。 */
     public static void openLocalPage(boolean on) {
-        sState.localPageOpen = on;
+        if (sState.localPageOpen == on) {
+            // 6.7.51：后端与本地会先后调 openLocalPage，同状态直接跳过，避免一次点击连续重建面板。
+            if (!on) return;
+        } else {
+            sState.localPageOpen = on;
+        }
         if (on) {
             sState.accountsPageOpen = false;
             sState.worldPageOpen = false;
@@ -2418,6 +2464,8 @@ public final class UiShell {
         sState.localFolderNames = ns;
         if (changed && sRoot != null && sState.localPageOpen) {
             try { rebuildPanelContent(sForm); } catch (Throwable ignored) {}
+        } else if (sRoot != null) {
+            try { bindState(); } catch (Throwable ignored) {}
         }
     }
 
@@ -3218,6 +3266,20 @@ public static boolean setForm(String form, boolean animated) {
             } catch (Throwable ignored) {}
             return action;
         }
+        if (action.startsWith("world.color=")) {
+            // 6.7.49：原地更新选中色块描边，不重建面板（避免跳回顶部），同时把动作报给后端立即换色。
+            try {
+                final int idx = Integer.parseInt(action.substring("world.color=".length()).trim());
+                sState.wColorIndex = Math.max(0, Math.min(6, idx));
+            } catch (Throwable ignored) {}
+            if (sPanel != null) {
+                LegacyLayout.refreshWorldColorSwatches(sPanel, sState.wColorIndex);
+            }
+            if (sRoot != null) {
+                LegacyLayout.refreshWorldColorSwatches(sRoot, sState.wColorIndex);
+            }
+            return action;
+        }
         if (action.startsWith("world.") && action.indexOf('=') > 0) {
             final int eq = action.indexOf('=');
             final String k = action.substring(6, eq);
@@ -3466,6 +3528,24 @@ public static boolean setForm(String form, boolean animated) {
             }
             return "mine=1";
         }
+        if ("localpage.open".equals(action) || "localpage.close".equals(action)) {
+            openLocalPage("localpage.open".equals(action));
+            return action;
+        }
+        if (action.startsWith("local.remove=")) {
+            // 6.7.50：本地先乐观移除并立刻更新按钮文案，后端再持久化并回推确认。
+            try {
+                final int ri = Integer.parseInt(action.substring("local.remove=".length()).trim());
+                final String[] oldNs = sState.localFolderNames == null ? new String[0] : sState.localFolderNames;
+                if (ri >= 0 && ri < oldNs.length) {
+                    final String[] next = new String[oldNs.length - 1];
+                    for (int i = 0, j = 0; i < oldNs.length; i++) if (i != ri) next[j++] = oldNs[i];
+                    sState.localFolderNames = next;
+                    if (sRoot != null) bindState();
+                }
+            } catch (Throwable ignored) {}
+            return action;
+        }
         if ("favpos.pick".equals(action) || "favpos.retry".equals(action)) {
             // 收藏位置：打开选择滑层（先在本地打开，再让后端拉歌单目录）。
             // 6.7.42：不再在这里手动 safeAction（否则外层还会再发一次，后端一次收到两个请求）。
@@ -3483,6 +3563,13 @@ public static boolean setForm(String form, boolean animated) {
             return null;
         }
         if (action.startsWith("favpos.set=")) {
+            try {
+                final int fIdx = Integer.parseInt(action.substring("favpos.set=".length()).trim());
+                if (fIdx >= 0 && fIdx < sState.favPickNames.length) {
+                    final String nm = sState.favPickNames[fIdx];
+                    if (nm != null && !nm.isEmpty()) sState.favPosLabel = nm;
+                }
+            } catch (Throwable ignored) {}
             sState.favPosSheetOpen = false;
             sState.favPickError = "";
             rebuildPanelContent(sForm);
@@ -5194,41 +5281,70 @@ public static boolean setForm(String form, boolean animated) {
 
     public static void hint(String text) {
         if (text == null || text.length() == 0) return;
-        if (sRoot == null || sThemed == null) return;
         mainHandler().post(new Runnable() { @Override public void run() {
             try {
-                if (sHintView == null) {
-                    final android.widget.TextView tv = new android.widget.TextView(sThemed);
+                // 6.7.51：位置放回面板左下角；仍挂在宿主容器顶层（sHost 最后一个子 View），
+                // 这样不会被滑层/歌词遮罩盖住，同时跟随面板位置。
+                final android.view.ViewGroup host = sHost != null ? sHost : (sRoot != null && sRoot.getParent() instanceof android.view.ViewGroup
+                        ? (android.view.ViewGroup) sRoot.getParent() : null);
+                if (host == null) return;
+                if (sHintView == null || sHintView.getParent() != host) {
+                    if (sHintView != null && sHintView.getParent() instanceof android.view.ViewGroup) {
+                        ((android.view.ViewGroup) sHintView.getParent()).removeView(sHintView);
+                    }
+                    final android.widget.TextView tv = new android.widget.TextView(sThemed != null ? sThemed : host.getContext());
                     tv.setTextSize(11f);
                     tv.setTextColor(0xFFFFFFFF);
-                    final int pad = Math.round(6 * density());
-                    tv.setPadding(pad, Math.round(2 * density()), pad, Math.round(2 * density()));
+                    final float d = density();
+                    tv.setPadding(Math.round(10 * d), Math.round(4 * d), Math.round(10 * d), Math.round(4 * d));
                     final android.graphics.drawable.GradientDrawable gd =
                             new android.graphics.drawable.GradientDrawable();
-                    gd.setColor(0xCC101418);
-                    gd.setCornerRadius(6 * density());
+                    gd.setColor(0xEE101418);
+                    gd.setCornerRadius(8 * d);
+                    gd.setStroke(Math.max(1, Math.round(0.8f * d)), 0x66FFFFFF);
                     tv.setBackground(gd);
                     tv.setSingleLine(true);
-                    tv.setMaxWidth(Math.round(240 * density()));
+                    tv.setMaxWidth(Math.round(360 * d));
                     tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    tv.setClickable(false);
+                    tv.setFocusable(false);
+                    tv.setElevation(64f * d);
+                    tv.setTranslationZ(64f * d);
                     tv.setVisibility(View.GONE);
-                    sRoot.addView(tv, new FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT));
+                    final android.widget.FrameLayout.LayoutParams lp =
+                            new android.widget.FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    android.view.Gravity.TOP | android.view.Gravity.START);
+                    host.addView(tv, lp);
                     sHintView = tv;
                 }
+                host.bringChildToFront(sHintView);
+                sHintView.bringToFront();
                 sHintView.setText(text);
-                final DragController.Rect r = panelRect();
-                final FrameLayout.LayoutParams lp =
-                        (FrameLayout.LayoutParams) sHintView.getLayoutParams();
-                lp.leftMargin = r.x + Math.round(8 * density());
-                lp.topMargin = Math.max(0, r.y + r.h - Math.round(24 * density()));
-                sHintView.setLayoutParams(lp);
+                positionHintAtPanelBottomLeft();
+                sHintView.setAlpha(hintOpacity() / 100f);
                 sHintView.setVisibility(View.VISIBLE);
                 mainHandler().removeCallbacks(sHintHide);
-                mainHandler().postDelayed(sHintHide, 2200);
+                mainHandler().postDelayed(sHintHide, 2600);
             } catch (Throwable ignored) {}
         }});
+    }
+
+    private static void positionHintAtPanelBottomLeft() {
+        if (sHintView == null) return;
+        try {
+            final float d = density();
+            final DragController.Rect r = panelRect();
+            final int w = sHintView.getWidth() > 0 ? sHintView.getWidth() : Math.min(sHintView.getMeasuredWidth(), Math.round(360 * d));
+            final int h = sHintView.getHeight() > 0 ? sHintView.getHeight() : Math.round(28 * d);
+            final android.widget.FrameLayout.LayoutParams lp =
+                    (android.widget.FrameLayout.LayoutParams) sHintView.getLayoutParams();
+            lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
+            lp.leftMargin = Math.max(0, r.x + Math.round(10 * d));
+            lp.topMargin = Math.max(0, r.y + r.h - h - Math.round(10 * d));
+            sHintView.setLayoutParams(lp);
+        } catch (Throwable ignored) {}
     }
 
     private static DragController.Rect panelRect() {

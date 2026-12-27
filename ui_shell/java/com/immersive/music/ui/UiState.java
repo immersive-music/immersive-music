@@ -133,7 +133,7 @@ final class UiState {
     /** 6.7.42：空列表时的失败/提示文案（非空表示加载结束，不再显示「正在加载」）。 */
     String favPickError = "";
     /** 收藏位置回显文字（我喜欢 / 歌单名）。 */
-    String favPosLabel = "我喜欢";
+    String favPosLabel = "默认喜欢";
     String[] searchSubNames = new String[0];
     /** 是否已进入某个歌单的曲目层（C++ favView == 1）。 */
     boolean favInPlaylist;
@@ -193,18 +193,22 @@ final class UiState {
     /** 登录按钮文案：跟着当前歌源走（不能无论切到哪个源都写「网易云」）。 */
     String loginLabel() {
         switch (sourceIndex) {
+            case 0:
+                return "扫码登录（酷狗概念）";
             case 1:
                 return "扫码登录（酷狗）";
             case 2:
-                return "扫码登录（网易云）";
+                return "登录 网易云音乐";
             case 3:
                 return "本地音乐无需登录";
             case 4:
                 return "登录 QQ 音乐";
             case 5:
                 return "登录 Spotify";
+            case 6:
+                return "登录 YouTube Music";
             default:
-                return "扫码登录（酷狗概念）";
+                return "登录";
         }
     }
     // ── 3D 歌词设置：真实值以 C++ HudUi 的 ui.json 为准，setWorld 每 500ms 回推 ──
@@ -271,6 +275,16 @@ final class UiState {
     int gamepadSelection = -1;
     /** 6.7.35：已添加的本地目录显示名（与 Backend sLocalTrees 同序）。 */
     String[] localFolderNames = new String[0];
+    /** 6.7.50：本地目录行按真实已添加目录显示，不再写死「点我添加」。 */
+    String localFolderLabel() {
+        final String[] ns = localFolderNames == null ? new String[0] : localFolderNames;
+        if (ns.length == 0) return "本地目录：点我添加";
+        String first = ns[0] == null ? "" : ns[0].trim();
+        if (first.isEmpty()) first = "已添加目录";
+        if (first.length() > 14) first = first.substring(0, 14) + "…";
+        return ns.length == 1 ? ("本地目录：" + first)
+                : ("本地目录：" + first + " 等 " + ns.length + " 个");
+    }
     /** 多账号中心：按音源下标（0 酷狗概念 / 1 酷狗 / 2 网易云 / 4 QQ）存储。 */
     String[] accountLabels = new String[0];
     String[] accountMsgs = new String[0];

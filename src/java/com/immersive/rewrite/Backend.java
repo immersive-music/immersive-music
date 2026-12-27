@@ -505,6 +505,7 @@ public final class Backend {
             for (int fi = 0; fi < 7; fi++) {
                 sFavTarget[fi] = sPrefs.getString("ui_favtarget_" + fi, "");
                 sFavTargetName[fi] = sPrefs.getString("ui_favtarget_name_" + fi, "");
+                sDefaultFavLabel[fi] = sPrefs.getString("ui_def_fav_label_" + fi, "");
             }
             decodeNamedQueues(sPrefs.getString("ui_named_queues", ""));
             // 6.5.95：自选本地目录
@@ -568,6 +569,13 @@ public final class Backend {
                     .putString("ui_favtarget_name_4", sFavTargetName[4])
                     .putString("ui_favtarget_name_5", sFavTargetName[5])
                     .putString("ui_favtarget_name_6", sFavTargetName[6])
+                    .putString("ui_def_fav_label_0", sDefaultFavLabel[0] == null ? "" : sDefaultFavLabel[0])
+                    .putString("ui_def_fav_label_1", sDefaultFavLabel[1] == null ? "" : sDefaultFavLabel[1])
+                    .putString("ui_def_fav_label_2", sDefaultFavLabel[2] == null ? "" : sDefaultFavLabel[2])
+                    .putString("ui_def_fav_label_3", sDefaultFavLabel[3] == null ? "" : sDefaultFavLabel[3])
+                    .putString("ui_def_fav_label_4", sDefaultFavLabel[4] == null ? "" : sDefaultFavLabel[4])
+                    .putString("ui_def_fav_label_5", sDefaultFavLabel[5] == null ? "" : sDefaultFavLabel[5])
+                    .putString("ui_def_fav_label_6", sDefaultFavLabel[6] == null ? "" : sDefaultFavLabel[6])
                     .putString("local_trees", joinLocalTrees())
                     .putString("ui_named_queues", encodeNamedQueues())
                     .apply();
@@ -706,6 +714,8 @@ public final class Backend {
             final boolean rq = restoreQueue();
             updateControls();
             applyState();
+            pushLocalFolders();
+            refreshDefaultFavLabelAsync(sSource);
             // 显示「当前（源, 页签）今天的歌单」，只读本地，不做网络覆盖
             if (sSource == 3) {
                 final int token3 = beginListLoading();
@@ -2970,7 +2980,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     }
 
     private static void selfTest() {
-        spDiag("SELFTEST 6.7.48 start");
+        spDiag("SELFTEST 6.7.53 start");
         try { spDiag("activity=" + (sActivity == null ? "null" : sActivity.getClass().getName())); }
         catch (Throwable ignored) {}
         try {
@@ -4905,6 +4915,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         UiShell.setRecTabs(recTabs, recTab);
         ensureRecPlTabsAsync(sSource);   // 6.7.1：拉该源自己的歌单，铺到横栏上
         pushAccounts();
+        refreshDefaultFavLabelAsync(sSource);
         ALL_T.clear(); ALL_A.clear(); ALL_B.clear(); ALL_P.clear();
         if (sSource == 3) {
             // 6.5.96：本地扫描放后台线程。以前在主线程扫 1000 个文件（+ SAF 目录逐个查
@@ -5135,12 +5146,13 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                         | android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                 startActivityForResult(i, REQ_LOCAL_TREE);
-            } catch (Throwable t) { toast("无法打开文件夹选择器: " + t); }
+            } catch (Throwable t) { toast("无法打开文件夹选择器: " + t); dismissSelf(); }
         }
 
         @Override public void onActivityResult(int req, int res, android.content.Intent data) {
             super.onActivityResult(req, res, data);
             if (req != REQ_LOCAL_TREE) return;
+            dismissSelf();
             if (res != android.app.Activity.RESULT_OK || data == null || data.getData() == null) return;
             final Uri u = data.getData();
             try {
@@ -5160,6 +5172,13 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 }
             }).start();
             toast("已添加本地目录（共 " + sLocalTrees.size() + " 个）");
+        }
+
+        private void dismissSelf() {
+            try {
+                final android.app.FragmentManager fm = getFragmentManager();
+                if (fm != null) fm.beginTransaction().remove(this).commitAllowingStateLoss();
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -6022,14 +6041,13 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         return false;
     }
 
-    private static final String[] sDefaultFavLabel = {
-            "我喜欢", "我喜欢", "我喜欢", "我喜欢", "我喜欢", "我喜欢", "喜欢的音乐"
-    };
+    /** 默认喜欢真实歌单名（从服务端拉取后写入并持久化；未拿到前留空，由 defaultFavLabel 给通用词，绝不伪造歌单名）。 */
+    private static final String[] sDefaultFavLabel = new String[7];
 
     private static String defaultFavLabel(int src) {
-        if (src < 0 || src > 6) return "我喜欢";
+        if (src < 0 || src > 6) return "默认喜欢";
         final String d = sDefaultFavLabel[src];
-        return (d == null || d.isEmpty()) ? "我喜欢" : d;
+        return (d == null || d.isEmpty()) ? "默认喜欢" : d;
     }
 
     private static String favTargetLabel(int src) {
@@ -6063,6 +6081,10 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             try {
                 String defId = "";
                 String[][] pls = null;
+                if (src == 6) {
+                    // 先用已验证能提取 VLLM 真实标题的 ytPlaylists() 同步 sDefaultFavLabel[6]
+                    try { ytPlaylists(); } catch (Throwable ignored) {}
+                }
                 if (src == 2) {
                     defId = neDefaultListId();
                     pls = neOwnPlaylists();
@@ -6085,6 +6107,9 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     // 默认喜欢放且只放第 0 项；名字与「收藏」页里的真实名称保持一致（不再叫「我喜欢」却在库里叫别的）
                     if (defId != null && !defId.isEmpty()) {
                         String dl = defaultFavLabel(src);
+                        if (src == 6) {
+                            try { dl = sDefaultFavLabel[6] != null && !sDefaultFavLabel[6].isEmpty() ? sDefaultFavLabel[6] : dl; } catch (Throwable ignored) {}
+                        }
                         for (String[] pl0 : pls) {
                             if (pl0 != null && pl0.length >= 2 && pl0[0] != null
                                     && isDefaultFavTarget(src, pl0[1])) {
@@ -6092,7 +6117,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                                 break;
                             }
                         }
-                        if (dl != null && !dl.isEmpty()) sDefaultFavLabel[src] = dl;
+                        if (dl != null && !dl.isEmpty() && !"默认喜欢".equals(dl)) sDefaultFavLabel[src] = dl;
                         dl = defaultFavLabel(src);
                         names.add(dl); ids.add(defId);
                         if (isDefaultFavTarget(src, favTarget(src))) {
@@ -6153,6 +6178,54 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 }
                 UiShell.setFavPick(arr, fcur);
             }});
+        }}).start();
+    }
+
+    private static final long[] sDefFavLabelSyncAt = new long[7];
+    private static void refreshDefaultFavLabelAsync(final int src) {
+        if (src < 0 || src > 6 || src == 3) return;
+        final long now = System.currentTimeMillis();
+        if (now - sDefFavLabelSyncAt[src] < 30000L) return;
+        sDefFavLabelSyncAt[src] = now;
+        new Thread(new Runnable() { @Override public void run() {
+            try {
+                if (!loggedIn(src)) return;
+                String found = "";
+                if (src == 6) {
+                    ytPlaylists();   // 内部同步 sDefaultFavLabel[6] 并写 fav.log
+                    found = sDefaultFavLabel[6];
+                } else if (src == 5) {
+                    final String[][] pls = spPlaylists();
+                    if (pls != null) {
+                        for (String[] p : pls) {
+                            if (p != null && p.length >= 2 && isDefaultFavTarget(5, p[1])) { found = p[0]; break; }
+                        }
+                    }
+                } else {
+                    final String defId = src == 2 ? neDefaultListId() : (src == 4 ? "201" : kgDefaultListId(src));
+                    String[][] pls = null;
+                    if (src == 2) pls = neOwnPlaylists();
+                    else if (src == 4) pls = qqFavTargetPlaylists();
+                    else if (src == 0 || src == 1) pls = kgFavTargetPlaylists(src);
+                    if (pls != null) {
+                        for (String[] p : pls) {
+                            if (p != null && p.length >= 2 && p[1] != null
+                                    && (defId != null && !defId.isEmpty() && defId.equals(p[1].trim()) || isDefaultFavTarget(src, p[1]))) {
+                                found = p[0]; break;
+                            }
+                        }
+                    }
+                }
+                if (found != null && !found.isEmpty()) {
+                    sDefaultFavLabel[src] = found;
+                    saveUiConfig();
+                    final String label = favTargetLabel(src);
+                    final boolean isDef = isDefaultFavTarget(src, favTarget(src));
+                    sMain.post(new Runnable() { @Override public void run() {
+                        if (src == sSource && isDef) UiShell.setFavPosLabel(label);
+                    }});
+                }
+            } catch (Throwable ignored) {}
         }}).start();
     }
 
@@ -10846,6 +10919,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     private static void pollWorldPresence() {
         boolean present = false;
         try { present = World.worldPresent(); } catch (Throwable ignored) {}
+        try { UiShell.setWorldPresentUi(present); } catch (Throwable ignored) {}
         if (present == sLastWorldPresent) return;
         sLastWorldPresent = present;
         if (present) {
@@ -11293,12 +11367,13 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         sLoginRoot = root;
         sLoginWeb = web;
+        final String kgBrand = (sLoginSrc == 0 || linkAppid == 3116) ? "酷狗概念版" : "酷狗";
         String src = img.startsWith("data:") ? img : "data:image/png;base64," + img;
         String html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
                 + "<body style='margin:0;background:#111;color:#eee;font-family:sans-serif;text-align:center'>"
-                + "<h3 style='margin:24px 0 12px'>酷狗扫码登录</h3>"
+                + "<h3 style='margin:24px 0 12px'>" + kgBrand + "扫码登录</h3>"
                 + "<img src='" + src + "' style='width:min(70vw,340px);height:min(70vw,340px);background:#fff;padding:12px;border-radius:16px'/>"
-                + "<p style='margin-top:18px'>请用酷狗 App 扫码并确认</p></body></html>";
+                + "<p style='margin-top:18px'>请用" + kgBrand + " App 扫码并确认</p></body></html>";
         web.loadDataWithBaseURL("https://h5.kugou.com/", html, "text/html", "UTF-8", null);
         UiShell.setQr(null, 0, "酷狗扫码登录中…");
         new Thread(new Runnable() {
@@ -11689,8 +11764,8 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             else if ("prev".equals(n)) { prev(); }
             else if ("local.manage".equals(n)) { localManage(); }
             else if ("localpage.open".equals(n)) { pushLocalFolders(); UiShell.openLocalPage(true); }   // 6.7.35
-            else if ("localpage.close".equals(n)) { UiShell.openLocalPage(false); }                     // 6.7.35
-            else if (n.startsWith("local.remove=")) { localRemoveAt(parseInt(v)); }                     // 6.7.35
+            else if ("localpage.close".equals(n)) { pushLocalFolders(); UiShell.openLocalPage(false); }                     // 6.7.35
+            else if ("local.remove".equals(n)) { localRemoveAt(parseInt(v)); }                     // 6.7.35
             else if ("seek".equals(n)) {
                 int pct = clampPct(parseInt(v));
                 if (sPlayer != null && sPrepared && sDur > 0) {
@@ -11840,7 +11915,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             else if (n.startsWith("world.live.")) { worldAction(n.substring("world.live.".length()), parseInt(v)); }
             else if (n.startsWith("world.")) { worldAction(n.substring(6), parseInt(v)); }
             else if ("login.qr".equals(n)) {
-                startLoginForSource(sSource);
+                startLoginForSource(v.isEmpty() ? sSource : parseInt(v));
             }
             else if ("vip.claim".equals(n)) {
                 claimConceptVip(sSource);

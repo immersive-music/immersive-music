@@ -384,6 +384,12 @@ final class FormState {
         // 歌源按钮直接显示当前源短名（切源后立刻能看到变了）。
         setText(view.find(PanelView.ROLE_SOURCE), state.sourceLabel());
         setText(view.find(PanelView.ROLE_LOGIN), state.loginLabel());
+        final View fpv = view.find(PanelView.ROLE_FAV_POS);
+        if (fpv instanceof android.widget.TextView) {
+            final String fpt = state.sourceIndex == 3 ? state.localFolderLabel()
+                    : "收藏位置：" + ((state.favPosLabel == null || state.favPosLabel.isEmpty()) ? "默认喜欢" : state.favPosLabel);
+            ((android.widget.TextView) fpv).setText(state.sourceIndex == 3 ? fpt : Lang.t(fpt));
+        }
         final View coverView = view.find(PanelView.ROLE_COVER);
         if (coverView instanceof ComponentFactory.CoverView) {
             ((ComponentFactory.CoverView) coverView).setCoverPath(state.coverPath);

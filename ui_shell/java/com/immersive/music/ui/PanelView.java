@@ -57,6 +57,7 @@ final class PanelView {
     static final String ROLE_SOURCE = "source";
     /** 登录按钮文字（跟着歌源变：酷狗概念/酷狗/网易云/本地）。 */
     static final String ROLE_LOGIN = "login.label";
+    static final String ROLE_FAV_POS = "fav.pos.label";
     /** 「我的」页账号信息行（已登录：xxx / 未登录）。 */
     static final String ROLE_ACCOUNT = "account";
     /** 领取会员的结果文本。 */

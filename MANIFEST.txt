@@ -1,9 +1,9 @@
-沉浸播放 6.7.48
-公开版更新：源码已同步到 6.7.48（收藏位置全源自建歌单支持、Spotify 原唱匹配与歌词对齐、纯文本整段模式、跑马灯修复；Spotify 原唱匹配与播放已真机确认）
+沉浸播放 6.7.53
+公开版更新：撤回 6.7.51/6.7.52 列表视口裁剪等引发列表空白的改动（列表恢复 6.7.48 原实现），保留并修复：本地目录入口文案与移除/关闭页、3D 歌词颜色选中框原地刷新与截取下标修复、提示条置顶于宿主且位于面板左下角、提示不透明度滑块（20-100%）、启动 Monet 主题自动 recompute、收藏位置默认喜欢真实名称拉取回显、登录按钮按源文案与 login.qr 指定源、进世界加载页显隐门控。
 命令: sh build.sh && sh package.sh
-验收: 维护者真机实测（Minecraft_1.26.71.1）Spotify 播放与音画歌词一致；QQ/网易云/酷狗普通歌单/YT 自建歌单作为自选收藏位置的端到端写入、手柄与跨天零点刷新未逐项实测
+验收: 列表恢复已由维护者实机确认；其余 UI 修复项已部署 9 实例并核对 md5，部分单项尚待维护者逐项实机确认（详见 README 版本变更对照第五节）；手柄与跨天零点刷新仍未专门实测
 
-dist/沉浸播放-6.7.48.levipack 13570404 bytes SHA256 e0548a1d2f973ea4798ff0c7d00eea6d48ea0dd9fe73e7ba89418d77a66a90b3
-dist/classes.dex 435832 bytes SHA256 2f1efaec537a3e0942175f549823448b93c50c0c85139b7d81213e3e8dff004d
+dist/沉浸播放-6.7.53.levipack 13572998 bytes SHA256 241108f99debec87b2b37a9cb29df1a5169c05d20279b5dfea5d1bb60c6f1409
+dist/classes.dex 437888 bytes SHA256 61c6d7ada39c2b94247ef9ad6719fa178331b8c396f600cebe82defdd7ca73c5
 dist/libmusicmod.so 650496 bytes SHA256 dd9adc21bfd82d88010704bf958c357a83cd9f128acd9a5389f4cd86ee982e90
-assets/ui.dex 406316 bytes SHA256 a3d620d42ab89a7d6b5e552f7b1b0edbeb182bdd283f90f964c73313a70eda22
+assets/ui.dex 409676 bytes SHA256 d7f0616494f556e3dc29b3e687190b7adacf65efa369d2046335e47b2a2e38b1

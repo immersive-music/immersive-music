@@ -1,4 +1,4 @@
-# Immersive Music 6.7.48
+# Immersive Music 6.7.53
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -10,6 +10,7 @@ Immersive Music is a native Android arm64 music player mod for LeviLauncher / Mi
 
 > **Verification status (read this first)**
 > - The 6.7.39 → 6.7.41 fixes (cover loading, panel visibility gating, today list accumulation / auto-extension / highlighting), plus the 6.7.48 **Spotify track matching + original-artist audio playback + lyric alignment**, have been verified on a real device (Minecraft_1.26.71.1) by the maintainer.
+> - In 6.7.53, after reverting the list viewport clipping from 6.7.51/6.7.52, **all source lists render normally again** (confirmed by the maintainer). Most other 6.7.53 UI fixes are built and deployed but have **not** yet received item-by-item on-device confirmation; see section 5 of the release comparison below.
 > - **【Partially device-verified】Per-source "Favorite target" playlists & heart state**: writing + read-back confirmation to a custom Kugou playlist (`listid=3`) and a custom Spotify playlist (`1xgROZ9HhGfnwjEt91omlo`) is confirmed in logs, as is YouTube's default liked playlist (`VLLM`). End-to-end custom-target writes for QQ Music, NetEase, other Kugou lists and custom YouTube Music playlists are implemented but have **not** yet received explicit on-device confirmation from the maintainer.
 > - **Gamepad input is NOT device-verified yet** (no gamepad available for testing).
 > - **Midnight (0:00) full-refresh is NOT specifically verified yet** (code implemented, no overnight test performed).
@@ -173,101 +174,64 @@ build.sh, package.sh                   build and packaging scripts
 - **6.7.40**: panel visibility gating fix — with both "continue outside world" and "hide on container/pause" enabled, only the Esc pause screen keeps the panel; container UI etc. hide normally.
 - **6.7.41**: today-list accumulation rewrite (per-source/per-tab identity memory + dedup append + atomic write); auto-extension at the queue end writes into the today list; `queue.txt` upgraded to Q3 with tab identity key, all recommendation queues expire across days; fixed UI re-attach re-running init and overwriting the live queue; fixed background recommendation fetches overwriting Search/Favorites pages; restored 60-second cross-day full refresh; restored last main page/source/sub-tab on launch; auto-highlight & scroll to the playing track when it is in the today list; fixed "More" using Kugou playlists on other sources.
 
-## Release comparison: v6.7.41 -> v6.7.48 (for the dev team)
+## Release comparison: v6.7.48 -> v6.7.53 (for the dev team)
 
-> Scope: this section compares **only the last official GitHub release `v6.7.41`** with the final state of official release `6.7.48`. Intermediate local test iterations (6.7.42-6.7.47) are NOT treated as separate releases. Note that an experimental "1 MB chunked download" tried during testing was **fully rolled back** in 6.7.48 because googlevideo rejects offsets > 1 MB without a PO token (HTTP 403); `ytHttpBytes` / `ytHttpBytesOnce` are back to their exact 6.7.41 logic.
+> Scope: this section compares **only the previous formal GitHub release `v6.7.48`** with formal release `6.7.53` (final net diff), excluding intermediate test iterations 6.7.49–6.7.52. Those intermediate builds had added viewport row clipping to `CanvasList` plus list-push snapshot/locking and single-flight local scanning to mitigate a local-directory ANR; because they caused truncated or blank lists, **all of them were fully reverted in `6.7.53`**. `ComponentFactory.java` is byte-for-byte identical to v6.7.48, and `pushList` / `scanLocal` / `scanLocalTree` are restored to their v6.7.48 implementations.
 
 ### Files changed
-- **Core logic changes are confined to 5 Java files**:
-  - `src/java/com/immersive/rewrite/Backend.java` (~ +1750 / -370 lines)
-  - `ui_shell/java/com/immersive/music/ui/UiShell.java`, `UiState.java`, `LegacyLayout.java`, `ComponentFactory.java`
-- **Version bumps only**: `mod/manifest.json` (`"version": "6.7.48"`), `package.sh` (`VERSION=6.7.48`), and `Backend.java` `selfTest()` log string (`"SELFTEST 6.7.48 start"`). Keep all three in sync.
-- **Refreshed build artifacts**: `assets/ui.dex`, `deps/ui-classes.jar` (`dist/classes.dex` is a build output ignored by `.gitignore`).
-- **Unchanged**: all C++ sources (`src/*.cpp`, `src/*.hpp`), `build.sh`, `mod/config/config.json`, account login/cookie flows, `ytStream()` streaming lookup (VISIONOS client first, no PO token needed), the method bodies of `ytHttpBytes()`/`ytHttpBytesOnce()` (single full-stream download), `World.java`, `MusicHttp.java`, `AccountStore.java`.
-- Contributor commits on `master` (English `README.md` as default + Chinese `README.zh-CN.md`, and `.github/ISSUE_TEMPLATE/`) are preserved.
+- **10 source/config files** across backend and UI:
+  - `src/java/com/immersive/rewrite/Backend.java`
+  - `ui_shell/java/com/immersive/music/ui/`: `UiShell.java`, `UiState.java`, `LegacyLayout.java`, `FormState.java`, `PanelView.java`, `MonetPalette.java`, `Lang.java`
+  - Version string synced in 3 places: `mod/manifest.json` (`"version": "6.7.53"`), `package.sh` (`VERSION=6.7.53`), and `Backend.java` `selfTest()` log (`"SELFTEST 6.7.53 start"`).
+- **Refreshed build artifacts**: `assets/ui.dex`, `deps/ui-classes.jar` (`dist/classes.dex` and `dist/libmusicmod.so` are bundled into the `.levipack`; `dist/` is gitignored).
+- **Unchanged**: all C++ sources and `libmusicmod.so` (still 650,496 B, md5 `bcd31d7617f1490a0fcbb73ce76b65aa`), `ComponentFactory.java` (list drawing identical to 6.7.48), `build.sh`, `ytStream()`/`ytHttpBytes()` download chain, Spotify matching and lyric matching logic.
+- Collaborator doc/template changes on `master` (English `README.md` default, Chinese `README.zh-CN.md`, QQ group 534396761, `.github/ISSUE_TEMPLATE/`) are all preserved.
 
 ### 1. Added
 
-**Spotify -> YouTube strict track matching (`Backend.java`)**
-- New `SpYtMatch` class (`vid`, `title`, `artist`, `durMs`, `refDurMs`, `qTitle`, `qArtist`, `score`), result cache `sSpMatchCache` (`spId -> SpYtMatch`), and in-flight dedup map `sSpMatchInFlight` (`FutureTask`, 45s `get` timeout).
-- New `spPickYtMatch(spId, title, artist)` / `spPickYtMatchInner(...)` replacing blind `ytSearch(q).p.get(0)`:
-  - Reference duration via `spTrackDurationMs` (Spotify pathfinder `getTrack` -> `totalMilliseconds` via `fastHttp`, cached in `sSpDurCache`), with NetEase duration as fallback.
-  - Cross-language native-artist lookup: `neSearchMeta` / `nePickNativeArtistAndDur` / `neMetaPickRef` search NetEase by title (with `toSimp` Traditional->Simplified conversion) and pick the candidate closest to the reference duration to obtain native artist name `nativeA` (e.g. `张学友` for `Jacky Cheung`).
-  - Candidate pool: `ytSearchSongsOnly(q)` (YouTube Music search with songs-only `params="EgWKAQIIAWoKEAkQBRAKEAMQBA=="` via `ytCallFast`) for both `q1 = title + artist` and `q2 = simplified title + native artist`, falling back to `ytSearchSongsFallback` (filtered plain `ytSearch`) if the filtered search returns nothing.
-  - Scoring `scoreYtForSp`: requires `titleMatchStrict` (`normTitle`, `stripParen`, `toSimp` using a cached `android.icu.text.Transliterator`). Base 80 (+30 exact normalized main title). Artist match (`artistMatch` on original or native name): +60 plus duration bonus (+100 if diff <= 8s, +40 if <= 15s, -200 if > 35s). Cross-script artist mismatch but duration diff <= 8s still gets +65 (<= 15s: +20); otherwise -150. Subtracts `verPenalty` (`SP_BAD_VER`: `slowed`, `sped up`, `nightcore`, `reverb`, `cover`, `remix`, `翻唱`, `live`, `伴奏`, etc. — -80 per tag present in candidate but not in the original title).
-  - Hard gates: total score `< 160` or failed strict title match -> reject; duration diff `> 20000ms` when reference duration is known -> reject. Logged to `fav.log` as `spMatch REJECT ...` / `spMatch OK ...`.
-- New network helpers `fastHttp(...)` (connect 5s / read 8s, max 2 attempts) and `ytCallFast(path, body)` so matching never stalls on the slow 15s/25s x4 `http()` helper.
-
-**Per-source custom favorite targets (`Backend.java` + UI)**
-- Target helpers: `isDefaultFavTarget(src, tg)` (treats legacy empty string as default), `defaultFavLabel(src)` / `sDefaultFavLabel`, `favTargetLabel`, `invalidateFavTargetCaches`, `isFavOnTarget` (used by `queryFavAsync`), `sFavPickSeq` (drops stale sheet loads).
-- Source-specific helpers:
-  - Kugou: `kgDefaultListId` (60s cache), `kgTargetListId`, `kgNumericListId` (`sKgListidByGid`), `kgFavTargetPlaylists` (`/v7/get_all_list` filtered to `type=0` self-created, non-album lists), `kgWriteOk`.
-  - NetEase: `neDefaultListId`, `neTargetListId`, `nePlaylistIdSet(pid)` (paged `trackIds`/`tracks`, 15s cache `sNePlIdsCache`).
-  - QQ: `qqPostMusicu`, `qqFavTargetPlaylists` (merges `GetPlaylistByUin` / `created_diss` / `order_asset` deduped by `tid`), `qqResolveDirId`, `qqTargetDirTid` (target format `dirId:tid`), `qqSongIdAndType` (maps song type to write `songType`), `qqTargetMids`, `qqPlaylistContainsMid`, `qqSetFavAgLegacy` (legacy signed write kept).
-  - YouTube Music: `ytOwnPlaylists`, `ytCardEditable`, `ytBrowseIdOf`, `ytPlaylistRenderers` (paged), `ytPlaylistVideoIds`, `ytFindSetVideoId`.
-- UI additions: `UiState.favPickError`, `UiShell.setFavPickError(String)`, error message + "tap to reload" button (`"favpos.retry"`) in the favorite-target sheet.
-
-**Version-aware lyrics & plain-text mode**
-- `lrclibSearchLyric(title, artist, refDurMs)`: queries LRCLIB `/api/search` (`track_name`+`artist_name`, fallback `q`), filters by strict title, artist, <=15s duration diff and `verPenalty` (min score 120), prefers `syncedLyrics` with `mtLrc` machine translation.
-- `neLyricMatched(title, artist, refDurMs)`: filters NetEase candidates by title/artist/<=15s diff/version tags (min score 110; rejects artist mismatch when no reference duration exists), converts `yrc` via `yrcToEnhanced` or falls back to `lrc` + `mtLrc` translation.
-- `sLyrPlain` flag in `Backend` and `UiShell.setLyricPlain(...)` integration.
+1. **Adjustable hint/toast opacity**: new "提示不透明度" (hint opacity) slider under Settings -> Opacity (20%–100%, default 95%), applied live to the hint bar and persisted in SharedPreferences `nightdeck_layers` under key `hint` (`UiShell.hintOpacity()` / `hintOpacityChanged()`).
+2. **Real default-liked playlist names fetched and persisted per source**: new `Backend.refreshDefaultFavLabelAsync(src)` (30s throttle, background thread) fetches the server's real default playlist name (e.g. YouTube Music's `VLLM` title) and persists it to `ui_def_fav_label_<src>`. `sDefaultFavLabel` now loads from prefs and stays empty until fetched. `UiShell.setFavPosLabel` refreshes automatically when the target is the default playlist.
+3. **`UiState.localFolderLabel()` and `ROLE_FAV_POS` binding**: the local-source row now reflects actual added folders (0: "本地目录：点我添加", 1: "本地目录：<name>", N: "本地目录：<first> 等 N 个"), registered as `PanelView.ROLE_FAV_POS` and refreshed in both `FormState.bind` and `LegacyLayout`; non-local sources show "收藏位置：<current target>".
+4. **`UiShell.setWorldPresentUi(boolean)`**: `Backend.pollWorldPresence()` now pushes `World.worldPresent()` to the UI every tick to distinguish main-menu from world-enter loading states.
 
 ### 2. Changed
 
-1. **Spotify playback path** (`playSourceTrack` `src==5` and `precacheNextAsync` non-YT branch): now downloads via `spMatchedStreamLocal(id, tt, aa)` using `ytStream(m.vid)` and `ytDownloadStream(url, "spv2_" + spId + "_" + m.vid)` into a local `.m4a` played with `playRemote(localPath)`. Retries 3 times (700ms interval); if all fail, shows `toast("取地址失败: ...")`. Precache uses the same match and cache key.
-2. **`lyricFor` for src 5 and src 6**: order changed from NetEase title-only top-1 -> LRCLIB `api/get` -> `ytLyric` to `lrclibSearchLyric` (duration-aware) -> `neLyricMatched` -> plain-text `ytLyric` fallback (for Spotify using `spPickYtMatch(...).vid`, i.e. the exact same YouTube video as the audio).
-3. **Plain-text lyric display**:
-   - `applyLrc` no longer spreads plain lines evenly across `sDur` (or 3.5s/line). `times` are all 0 and strings sent to UI have no `"0|"` prefix.
-   - `UiState.activeLyricAt` returns `-1` and sets `activeLyric = -1` when `lyricPlain` is true: the 2D lyric view does not highlight any row and stays pinned to the top (user can still scroll manually); floating/mini lyrics stay on the first lines.
-   - `update3dLyric()` checks `sLyrPlain` and clears world text (`World.setWorldText("", 0, 0)`), so plain text never renders as 3D lyrics. `clearLyrics()` resets `sLyrPlain=false`.
-4. **Default-liked playlist name sync**: `ytPlaylists()` no longer hardcodes `"喜欢的音乐"` at index 0. It reads the real `VLLM` card name from `ytCollectPlaylistCards` (e.g. "赞过的音乐"), puts it at index 0 and stores it in `sDefaultFavLabel[6]` (fallback `"喜欢的音乐"` if absent). `ytOwnPlaylists()` also updates `sDefaultFavLabel[6]`. The target sheet, the "收藏位置：" label and the Favorites page now show the same name.
-5. **QQ favorite APIs**: `qqIsFav` queries `qqPlaylistContainsMid` for non-default targets and `IsSongFanByMid` for default; old default-only `qqSetFav` moved to `qqSetFavAgLegacy`, while the new `qqSetFav` handles `dirId:tid` targets and prefers `musicu.fcg` JSON requests. `kgIsFav` / `kgFavTracks` / `neIsFav` now resolve through `kgTargetListId` / `neTargetListId` with `sKgTrackCache` caching.
-6. **Marquee & long text (UI)**:
-   - Removed the backend truncation `if (n0.length() > 12) n0 = n0.substring(0, 12) + "…";`.
-   - `ComponentFactory.java`: two-line `CanvasList` subtitle now uses `drawRowTitle` instead of `drawFittedText` (marquee at 30dp/s sharing `marqueeStartMs` with the title).
-   - `LegacyLayout.java`: the "收藏位置：…" row and target-sheet playlist names now use `marqueeLabelRaw` without `TruncateAt.END`.
-7. **Favorite-target sheet dispatch (`UiShell.java`)**: `"favpos.pick"` / `"favpos.retry"` no longer call `NativeSink.safeAction("favpos.pick")` manually and return `null`; they return `"favpos.pick"` so the outer dispatcher sends exactly one action.
+1. **Hint z-order and placement**: `UiShell.hint(String)` now attaches the hint `TextView` to the top-level host (`sHost`, last child, `elevation`/`translationZ` = `64dp`, `bringChildToFront` + `bringToFront` on every show) so lyric overlays/sheets cannot cover it. Positioned at the **bottom-left inside the panel** with 10dp inset (`positionHintAtPanelBottomLeft()` using `panelRect()`). Background `0xEE101418`, 8dp corner radius with thin stroke, 11sp white text, visible for 2.6s.
+2. **Local directory sheet interaction & lifecycle**:
+   - `UiShell` handles `localpage.open` / `localpage.close` locally; `openLocalPage` deduplicates same-state calls (repeated `false` returns immediately) to avoid double panel rebuilds from backend + UI.
+   - `local.remove=` optimistically removes the folder from `sState.localFolderNames` and calls `bindState()` immediately; backend then persists and pushes confirmation.
+   - `Backend.LocalTreeFragment` adds `dismissSelf()`: removes itself from `FragmentManager` when returning from the SAF picker (selected or cancelled) and when launching the picker throws, preventing an invisible fragment from blocking touches.
+   - Backend `localpage.close` also calls `pushLocalFolders()`, and `pushLocalFolders()` is called on init.
+3. **Login button labels & target source**: `UiState.loginLabel()` now has explicit branches for all sources (Kugou Concept "扫码登录（酷狗概念）", Kugou "扫码登录（酷狗）", NetEase "登录 网易云音乐", QQ "登录 QQ 音乐", Spotify "登录 Spotify", YouTube Music "登录 YouTube Music", local "本地音乐无需登录"); English entries added in `Lang.java`. Login action is now `login.qr=<sourceIndex>` and `Backend` starts login for that source index instead of always `sSource`. Kugou QR web page title distinguishes "酷狗概念版" vs "酷狗".
+4. **World-enter loading page visibility**: `UiShell` tracks `sMenuBase` (set to 1 when `ps==1`, world rendering, or container open; set to 0 when `mn==0`). With both "continue playing outside world" and "hide on container/pause" enabled, the loading screen when entering a world from the main menu (`continueOutsideWorld && !onPauseScreen && sMenuBase == 0`) keeps the UI visible. Other hide rules are unchanged.
+5. **Favorite-target label fallback & instant echo**: `UiState.favPosLabel` default/fallback changed from "我喜欢" to the generic "默认喜欢" (replaced by the real server playlist name once fetched). Selecting `favpos.set=` immediately updates `sState.favPosLabel` to the chosen playlist name.
 
 ### 3. Removed
 
-- **Removed automatic fallback to default "Liked" on write failure**: the branch in `toggleFavAsync` that reset `sFavTarget[src]` to `""` and retried when `!ok` (and its `favFallbackSrc` tracking) is gone. Failures now report `收藏失败，收藏位置保留在「…」` and keep the user's chosen target.
-- **Removed recommended playlists from the Favorites page**: `loadPlaylistsAsync` no longer merges `spRecPlaylists()` / `ytRecPlaylists()` with a `"推荐 · "` prefix. Those two functions are still used by the Discover "More" sheet.
-- **Removed QQ restriction in `favPosPickAsync`**: the early return `if (src == 4) { toast("QQ 暂只支持收藏到「我喜欢」"); return; }` is deleted; QQ can now pick custom playlists like other sources.
-- **Removed fake timestamps & 3D rendering for plain-text lyrics** (see Changed #3).
-- **Removed use of the old audio cache key `"sp_" + id`** for Spotify. Old `.m4a` files on disk are **not deleted**, but are no longer read or written (new key `spv2_<spId>_<vid>` prevents old wrong downloads from being reused).
-- `README.en.md` was replaced by the new bilingual README layout (`README.md` in English, `README.zh-CN.md` in Chinese) in a prior contributor commit.
+- **Hardcoded default-liked playlist names**: removed the hardcoded `"我喜欢"` / `"喜欢的音乐"` initial values in `sDefaultFavLabel` (now shows generic "默认喜欢" until the real server name is fetched and persisted).
+- **Intermediate list changes (net diff vs 6.7.48 = 0)**: `CanvasList` visible-row clipping (`getClipBounds` / `ScrollView` viewport math), `Backend.pushList` `sListLock` snapshots, and `scanLocal` single-flight + temp-list replacement introduced in 6.7.51/6.7.52 are all reverted.
+- No existing features, cached files, or music sources were removed.
 
 ### 4. Fixed
 
-1. **Spotify audio / metadata / lyrics being three different songs**: audio used to play unfiltered YouTube search result #0 (often a remix/cover/other song) cached forever under `sp_<spId>`, while lyrics independently fetched NetEase result #0. Fixed by strict track matching, `(spId, vid)`-scoped cache keys, duration/artist-filtered lyrics, and sharing the matched `vid` for plain-text fallback. Verified working on device by the maintainer in 6.7.48.
-2. **Cross-language artist false rejections**: English artist names from Spotify (`Jacky Cheung`, `Faye Wong`, `Beyond`) vs Chinese artist names on YouTube caused mismatches; fixed via NetEase native-artist lookup and cross-script duration-based scoring.
-3. **Favorite-target sheet stuck on "正在加载歌单…" and mismatched hearts**:
-   - Duplicate `favpos.pick` dispatches and missing terminal error state (not logged in / local source / fetch failure) now resolved via `setFavPickError` + retry button.
-   - Kugou `collection_...` gid passed raw into numeric `listid` write APIs (now converted via `kgNumericListId`).
-   - QQ `qqResolveDirId` unwrapping `optJSONObject("data")` on a value that was already `data` (making `dirId` always 0 and dropping all candidates). Extra unwrap removed; unresolved `dirId` candidates kept as `0:tid` for runtime resolution.
-   - Single-track checks, batch heart sets and write read-backs querying different playlists (now unified under Heart Rule A).
-4. **Truncated playlist names and marquee resetting to start**: backend 12-char truncation removed, subtitles and target labels marquee, and `MarqueeTextView.setText` only resets `startMs` when text actually changes.
-5. **Plain-text lyrics jumping on fake timestamps and appearing in 3D**: now shown as a static block only and excluded from 3D world lyrics.
-
-### 4b. Additional implementation notes & edge cases for developers
-
-- `ytSearchSongsFallback(q)` (fallback pool when songs-only search is empty) simply calls plain `ytSearch(q)` and checks non-empty `vid/title`: it does **not** filter `ytIsNoiseLabel` and returns candidates with `durMs=0`. These rely on `titleMatchStrict` + `verPenalty` + scoring to be rejected (when `durKnown=false` and artist mismatches, they get -150).
-- `ytHttpBytes`/`ytHttpBytesOnce` method bodies match 6.7.41 (only the Javadoc above them was consolidated and the `ytHttpBytes` declaration lost its 4-space indent — semantically identical). The original 1MB / `TOO_BIG` logic when `sLastYtPotUsed=false` remains.
-- In `playSourceTrack` (`src==5`), `if (seq != sPlaySeq) return;` now runs after the 3-attempt loop (an in-progress song finishes its retries before checking `seq`). The `sFgSpDownloading` field is still declared but unused (dead field left from rollback).
-- `neLyricByTitle` and `lrclibLyric` (`/api/get`) still exist in `Backend.java` but are no longer called by `lyricFor`. If `lrclibSearchLyric` finds a `plainLyrics` entry scoring >=120, it returns immediately as plain text instead of checking NetEase synced lyrics.
-- `neLyricMatched` issues a single search query (`simpT + artist` when conversion changed the title, else `t + artist`). `sSpMatchCache` is in-memory only (key `spId`), so tracks are re-matched after a game restart; downloaded `.m4a` files under `spv2_<spId>_<vid>` persist on disk and are reused (foreground downloads are not evicted by `precacheTouch`).
-- In plain-text mode, the main lyric page shows the full text list without highlight, whereas the panel's 3-line lyric widget and floating lyrics fall back to index 0 and stay on the first line.
+1. **Local folder button stuck on "点我添加" and not refreshing after add/remove**: the label was hardcoded and backend matched `n.startsWith("local.remove=")` after splitting action on `=` (so `n` was `"local.remove"`, never matching). Now the label is built from real folders and refreshed via `bind`, backend checks `"local.remove".equals(n)`, and UI removes optimistically.
+2. **Local directory sheet could not be closed / exited**: `LegacyLayout`'s `addSheet` lacked a `"local"` branch (no title bar / close button). Added the `"local"` branch (title "本地目录", close action `localpage.close`), local open/close handling in `UiShell`, and `dismissSelf()` cleanup.
+3. **3D lyric color swatch selection ring not moving without reopening, and page jumping to top**: `colorSwatch` had no indexed `tag`, and an initial `substring(6)` on `tag="wcolor:"+idx` extracted `":3"` causing a swallowed `NumberFormatException`. Now each swatch gets `tag="wcolor:"+wci` and `refreshWorldColorSwatches` parses with `substring("wcolor:".length())`. Clicking `world.color=` refreshes swatch strokes in place (selected: `C_ACCENT` 2.4dp stroke; others: null background) and immediately dispatches the action; `setWorld` also refreshes in place when `colorIdx` changes — **no panel rebuild, no scroll-position loss**.
+4. **"Favorited" hint covered by 3D lyrics / panel content**: hint view is now on top of the host container `sHost` (see Changed #1).
+5. **Startup theme (Monet palette) not applied on cold start (default amber until preset tapped)**: `MonetPalette.init()` loaded `monet_seed` from prefs but never called `recompute()`. Added `recompute()` before `applyToLegacy()`.
+6. **Favorite-target label mismatching the actual playlist / duplicate or wrong default entry**: default name is no longer hardcoded; the real server name is fetched in background, persisted, and shared between candidate item 0 and the button label.
 
 ### 5. Verification status & known limits for this release
 
-- **Verified on device** (maintainer, `Minecraft_1.26.71.1`): Spotify playback in 6.7.48 produces sound reliably (no more download-chain HTTP 403), with matching audio, title/artwork and lyrics. Log-confirmed: writes + read-back to custom Kugou playlist (`listid=3`) and custom Spotify playlist (`1xgROZ9HhGfnwjEt91omlo`), and `VLLM` name/default-like confirmation.
-- **Not yet explicitly verified by maintainer on device**:
-  - End-to-end custom favorite-target write & read-back for QQ (`dirId:tid`), NetEase custom playlists, other Kugou custom playlists, and YouTube Music self-created playlists (candidate listing and code paths implemented).
-  - Very obscure tracks with no reference duration on either Spotify or NetEase, or identical-duration covers, may still be rejected by the strict matcher (`YouTube 未找到与原版匹配的音源`); check `fav.log` lines `spMatch REJECT ...`.
-  - `toSimp` uses `android.icu.text.Transliterator` (built-in since Android 10 / API 29; exceptions on older Android versions are caught and return the original string).
-  - Gamepad input and midnight 0:00 auto full-refresh: still unverified as in 6.7.41.
-
-- **6.7.48**: custom per-source favorite targets, Heart Rule A alignment, QQ custom favorite-target support & sheet loading fix, strict Spotify->YouTube original-track matching with isolated cache keys, version-aware lyric search and plain-text block mode, marquee & long playlist-name fixes (full details in "Release comparison: v6.7.41 -> v6.7.48" above).
+- **Verified on device (maintainer)**:
+  - All music-source lists render normally again after reverting the clipping changes (maintainer confirmed "可以了" and approved release).
+  - 6.7.48 features (Spotify original-track matching & playback, lyric alignment, core favorite-target flow) remain verified.
+- **Implemented and deployed to all 9 instances (file md5 and manifest verified per instance), but NOT individually confirmed on device by the maintainer for each item below**:
+  - Actual visual placement of the hint at bottom-left of the panel, non-occlusion by lyrics, and the "hint opacity" slider.
+  - Instant refresh of the local-folder button label after SAF add/remove, the local-directory sheet close button, and whether the previous ANR on returning from SAF still occurs (note: intermediate list-clipping / scan-concurrency changes were all reverted; only `openLocalPage` same-state dedup and `dismissSelf()` remain. External MC OpenGL context loss on SAF return still exists and needs on-device observation).
+  - 3D color selection ring moving immediately while keeping scroll position.
+  - Monet theme auto-applied on cold start, world-enter loading page visibility with both toggles enabled, Kugou Concept QR login entry, and real default-liked playlist names auto-fetched and echoed.
+- **Still unverified (unchanged from 6.7.48)**: gamepad input and midnight 0:00 auto full-refresh.
 
 ## Known limitations and unverified items
 

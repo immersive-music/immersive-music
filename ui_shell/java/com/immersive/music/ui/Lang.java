@@ -15,6 +15,8 @@ final class Lang {
         {"登录 YouTube Music", "Log in to YouTube Music"},
         {"YouTube Music 已登录", "YouTube Music · logged in"},
         {"登录 Spotify", "Log in to Spotify"},
+        {"登录 YouTube Music", "Log in to YouTube Music"},
+        {"登录 网易云音乐", "Log in to NetEase Cloud Music"},
         {"Spotify 已登录", "Spotify \u00b7 logged in"},
         {"Spotify 搜索暂未接入", "Spotify search is not hooked up yet"},
         {"Spotify 播放暂未接入", "Spotify playback is not hooked up yet"},
