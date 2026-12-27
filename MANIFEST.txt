@@ -1,9 +1,14 @@
-沉浸播放 6.7.53
-公开版更新：撤回 6.7.51/6.7.52 列表视口裁剪等引发列表空白的改动（列表恢复 6.7.48 原实现），保留并修复：本地目录入口文案与移除/关闭页、3D 歌词颜色选中框原地刷新与截取下标修复、提示条置顶于宿主且位于面板左下角、提示不透明度滑块（20-100%）、启动 Monet 主题自动 recompute、收藏位置默认喜欢真实名称拉取回显、登录按钮按源文案与 login.qr 指定源、进世界加载页显隐门控。
+沉浸播放 6.7.57
+公开正式版更新（对比上一正式版 v6.7.53）：
+1. 修复 3D 世界歌词间歇变成断横条 / 发虚重影：WorldMesh.cpp 去掉 kQuadBudget 四边形预算抽条（stride 恒为 1，完整提交全部像素横条）。
+2. 播放失败自动下一首（failPlayNext，单曲循环临时旁路，sFailStreak 最多一轮防死循环），不再退回上一首。
+3. 切歌信息同步带全：立即停旧播放器，歌名/歌手/封面/歌词/来源按 sPlaySrc+sPlayId 一起刷新（syncNowTrackUi），过期 onPrepared 自动释放。
+4. 下载层保持 6.7.53 原可播实现：VISIONOS 走 www.youtube.com 原端点、TOO_BIG 抛普通 Exception（撤回 6.7.55 导致全量 HTTP 403 的改动）；保留按 URL 绑定 UA 元数据、同缓存键串行 .part 下载、预缓存单轮互斥。
+5. Spotify 匹配收紧防翻唱顶替，禁止 ytimg 缩略图覆盖 Spotify 官方封面。
 命令: sh build.sh && sh package.sh
-验收: 列表恢复已由维护者实机确认；其余 UI 修复项已部署 9 实例并核对 md5，部分单项尚待维护者逐项实机确认（详见 README 版本变更对照第五节）；手柄与跨天零点刷新仍未专门实测
+验收: 维护者已在主测实例 Minecraft_1.26.71.1 实机确认 Spotify 恢复、失败自动下一首、切歌信息同步与 3D 歌词修复可用；已部署 9 实例并逐份回读核对 md5。手柄与跨天零点刷新仍未专门实测（详见 README 版本变更对照第五节）。
 
-dist/沉浸播放-6.7.53.levipack 13572998 bytes SHA256 241108f99debec87b2b37a9cb29df1a5169c05d20279b5dfea5d1bb60c6f1409
-dist/classes.dex 437888 bytes SHA256 61c6d7ada39c2b94247ef9ad6719fa178331b8c396f600cebe82defdd7ca73c5
-dist/libmusicmod.so 650496 bytes SHA256 dd9adc21bfd82d88010704bf958c357a83cd9f128acd9a5389f4cd86ee982e90
-assets/ui.dex 409676 bytes SHA256 d7f0616494f556e3dc29b3e687190b7adacf65efa369d2046335e47b2a2e38b1
+dist/沉浸播放-6.7.57.levipack 13573073 bytes SHA256 2e87b1985da7c1fef704767f79e066c3b99a56ba30296a747bb902f5b6120fb1 MD5 3b080a55ef45dbf4a868a5f41d17cca4
+dist/classes.dex 443896 bytes SHA256 1fccbc8dd4af47db5443b4789ffd970dbaf70a924bb451d5accd51f427cc1594 MD5 1423b7072fe7ff08be8807950c967bf8
+dist/libmusicmod.so 629536 bytes SHA256 04f1d8fbb4bc8e9372282b40480a79bae7056bdd8fe869c423878d0db4f581dd MD5 e9efd3ce44d10b9e953c3267dbefb066
+assets/ui.dex 409676 bytes SHA256 d7f0616494f556e3dc29b3e687190b7adacf65efa369d2046335e47b2a2e38b1 MD5 11d70c41bde362dff6e73943b5c00612

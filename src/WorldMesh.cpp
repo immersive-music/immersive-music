@@ -3631,10 +3631,8 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
     auto drawRuns = [&](const std::vector<PixelRun> &runs, std::size_t count,
                         float gpad, float cr, float cg, float cb, float ca) {
       if (count == 0 || ca <= 0.01f) return;
+      // 6.7.57：不再按 kQuadBudget 抽条（stride 隔条丢横条会把字抽成断横线、时清时糊）
       int stride = 1;
-      if (count > kQuadBudget) {
-        stride = static_cast<int>((count + kQuadBudget - 1) / kQuadBudget);
-      }
       const std::size_t submitQuads =
           (count + static_cast<std::size_t>(stride) - 1) /
           static_cast<std::size_t>(stride);
@@ -3701,10 +3699,8 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
       totalRuns += bandQuads[band];
     }
     if (totalRuns > 0) {
+      // 6.7.57：文字正文恒完整提交全部横条，绝不 stride 抽条（修复 3D 歌词频繁变成断横条/半透明重影）
       int stride = 1;
-      if (totalRuns > kQuadBudget) {
-        stride = static_cast<int>((totalRuns + kQuadBudget - 1) / kQuadBudget);
-      }
       const std::size_t submitQuads =
           (totalRuns + static_cast<std::size_t>(stride) - 1) /
           static_cast<std::size_t>(stride);

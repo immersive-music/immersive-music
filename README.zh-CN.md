@@ -1,4 +1,4 @@
-# 沉浸播放 6.7.53
+# 沉浸播放 6.7.57
 
 [English](README.md) · **简体中文**
 
@@ -9,11 +9,13 @@
 > 反馈 Bug / 功能建议：欢迎加 QQ 群讨论反馈，或通过 [GitHub Issues](https://github.com/immersive-music/immersive-music/issues/new/choose) 提交。
 
 > **验证状态（请先读这一段）**
-> - 6.7.39 → 6.7.41 的封面修复、面板显隐门控、今日歌单累积/续接/定位，以及 6.7.48 的 **Spotify 选曲匹配 + 原唱下载播放 + 歌词对齐**，已由维护者在真机（Minecraft_1.26.71.1）实测确认可用。
-> - 6.7.53 撤回 6.7.51/6.7.52 的列表视口裁剪等改动后，**全部歌源列表显示已恢复正常**（维护者已确认）；6.7.53 其余 UI 修复项大多已部署核对但尚未逐项获得实机确认，详见文末「版本变更对照」第五节。
-> - **【部分实机确认】各源「收藏位置」与爱心回读**：酷狗自选歌单（`listid=3`「我的」）和 Spotify 自选歌单（`1xgROZ9HhGfnwjEt91omlo`）写入+回读成功已在日志确认；QQ、网易云、酷狗普通歌单及 YouTube Music 自建歌单作为自选收藏位置的端到端写入结果，尚未获维护者明确实测反馈（候选拉取与代码路径已实现）。
-> - **【未实机验证】手柄输入**：代码已实现，但维护者没有手柄设备，尚未实机测试。
-> - **【未实机验证】跨天 0 点自动整份刷新**：逻辑已实现，未专门做过跨零点挂机验证。
+> - 维护者已在真机（`Minecraft_1.26.71.1`）确认 **6.7.57 正式版**以下核心项目可用：
+>   - **Spotify / YouTube Music 正常播放**：VISIONOS 取流端点保持原实现 `www.youtube.com`、整首 `Range: bytes=0-` 下载（撤回 6.7.55 改成 `music.youtube.com` 导致全量 403 的改动）。
+>   - **播放失败自动下一首**：取流、下载或解码失败不再退回上一首，而是自动切到下一首（连续失败最多跳完一整轮队列即停，防死循环）。
+>   - **切歌信息同步带全**：切歌立即停掉上一首声音，歌名、歌手、封面、歌词、音源标签随音频一起切换，不再出现「只换音频不换名字封面」或新旧歌重叠。
+>   - **3D 世界歌词断横条 / 发虚修复（6.7.57）**：修复 3D 歌词频繁变成断断续续横条或半透明重影的问题（维护者已确认「可以了」）。
+> - 6.7.53 已验证并在本版原样保留：封面加载修复、面板显隐门控、今日歌单累积/续接/定位、撤回列表视口裁剪后全部歌源列表正常显示、6.7.48 Spotify 严格选曲匹配。
+> - **【部分实机确认】各源「收藏位置」与爱心回读**：酷狗自选歌单（`listid=3`）和 Spotify 自选歌单写入+回读已在日志确认；QQ、网易云、酷狗其他普通歌单及 YouTube Music 自建歌单作为自选收藏位置的端到端写入尚未获维护者明确实测反馈。
 > - Spotify / YouTube Music 及酷狗等第三方接口可能随官方策略变化，详见文末「已知限制与未验证项」。
 
 ---
@@ -51,6 +53,9 @@
 ## 播放与队列
 
 - 播放模式：顺序播放 / 随机播放 / 单曲循环 / 列表循环。
+- 切歌同步（6.7.56/6.7.57）：切歌立即停掉并释放上一台 `MediaPlayer`，歌名 / 歌手 / 封面 / 歌词 / 音源标签通过 `syncNowTrackUi()` 一起切换（按 `sPlaySrc + sPlayId` 在 `P`/`DP` 中定位，不再只按 `sIndex` 取行，避免换列表后信息与音频错位）；过期任务的 `onPrepared`（`seq != sPlaySeq`）直接释放对应播放器。
+- 播放失败自动下一首（`failPlayNext`）：取地址失败、下载失败、`MediaPlayer` `onError` 或 prepare 抛异常时释放坏播放器并调用 `next(true)`（临时绕过单曲循环防止卡死在这一首）。连续自动失败最多跳完当前列表一整轮（`sFailStreak`），超限即停止自动切歌并弹提示。用户手动点歌、手动「下一首」或任意一次播放成功都会清零 `sFailStreak`。
+- 流下载安全（6.7.54/6.7.56）：同一缓存键下载加锁串行（`sStreamDlLocks`），写入唯一 `.<nanoTime>.part` 再原子改名（前台与预缓存不共用 `.part`）；`sYtUrlMeta` 按直链 URL 绑定 UA 与是否整首下，避免并发 `ytStream` 互相覆盖全局头；预缓存加单轮互斥 `sPrecacheRunning`。
 - 播放队列持久化（`queue.txt`，Q3 格式，兼容 Q1/Q2）：记录来源、当前曲目与进度，重启游戏恢复并续播到上次位置。
 - 播放列表滑层：展示当前队列并高亮正在播放的曲目；命名队列支持创建 / 重命名 / 删除 / 加歌等。
 - 上一首 / 下一首：播放超过 3 秒时「上一首」回本曲开头，3 秒内跳到上一曲。
@@ -61,7 +66,7 @@
 ## 歌词
 
 - 2D 歌词页：整段 / 逐字歌词、翻译、罗马音开关；纯文本歌词与无时间戳歌词的处理；LRC 解析容错。
-- 3D 世界歌词：在世界内渲染（逐像素覆盖率几何 + 发光 / 穿墙 / 跟随 / 地面 / 弹出与消失动效预设）；字体支持内置「霞鹜文楷」/ 系统字体 / 导入字体；分辨率自适应；可选 3D 歌词方案。
+- 3D 世界歌词：在世界内渲染（逐像素覆盖率几何 + 发光 / 穿墙 / 跟随 / 地面 / 弹出与消失动效预设）；字体支持内置「霞鹜文楷」/ 系统字体 / 导入字体；分辨率自适应；可选 3D 歌词方案。 **6.7.57**：字形的像素横条四边形恒完整提交（`stride = 1`），不再因超过 `kQuadBudget` 预算而按条数隔条丢弃横笔画，修复 3D 歌词间歇变成断横条/虚影。
 - 歌词优先级（酷狗 / QQ / 网易云等原生源不变）：网易云逐字（yrc 转增强格式）→ 逐行 LRC → lrclib；**Spotify（源 5）与 YouTube Music（源 6）在 6.7.48 改为先走 `lrclibSearchLyric`（LRCLIB `/api/search` 筛选，同步歌词优先，但也会返回 `plainLyrics` 纯文本），再 `neLyricMatched`（网易云筛选），最后退 `ytLyric` 纯文本（Spotify 用匹配到的同一个 YouTube `m.vid` 查，纯文本不带机翻）**。参考时长过滤只在源 5（Spotify）传入，源 6（YT）传 0 即不按时长卡。纯文本只做整段显示（主歌词页不高亮、不自动滚动、不显示 3D 歌词），不再均分时间轴冒充逐句。
 - 平台翻译 / 罗马音独立开关，2D 歌词页随可见副行动态计算行高。
 
@@ -174,65 +179,75 @@ build.sh, package.sh                   构建与打包脚本
 - **6.7.39**：封面修复（本地封面缓存优先 + 酷狗/QQ 封面回查兜底 + 原子写文件 + `todaylist` 升 L3 存封面 URL）；补上 `libmusicmod.so` 部署拷贝。
 - **6.7.40**：界面门控修正——同时开启「离开世界继续播放」与「打开容器/暂停页隐藏面板」时，只有 Esc 暂停页不隐藏，容器 UI 等仍正常隐藏。
 - **6.7.41**：今日歌单累积落盘重构（每源每页签独立内存主表 + 去重追加 + 原子写盘）；底部自动续接的新歌同步写入今日歌单；`queue.txt` 升 Q3 记录页签身份键，所有推荐队列跨天统一作废；修复重挂 UI 重跑初始化冲掉播放队列；修复后台推荐请求覆盖搜索/收藏页；恢复每 60 秒跨天整份刷新；恢复退出时的主页面/音源/子页签；正在播的歌在今日歌单里时进游戏自动高亮并滚到可见；修复「更多」错用酷狗歌单的问题。
+- **6.7.42–6.7.48**：收藏位置纯本地持久化（写歌失败不篡改所选位置）、爱心规则 A 对齐目标歌单、Spotify→YouTube 严格匹配与封面保护、撤回 YouTube 分段下载恢复单次 `Range: bytes=0-`。
+- **6.7.54–6.7.56（中间测试版）**：按直链绑定 UA 元数据、串行 `.part` 下载、预缓存单轮互斥、跨语言误中翻唱拦截、禁止 `ytimg` 缩略图覆盖 Spotify 官方封面；6.7.55 的下载层实验（VISIONOS 改用 `music.youtube.com` 端点、`TOO_BIG` 改 `IOException` 重试）导致 HTTP 403，已在 6.7.56 **全部回滚**；6.7.55 的「失败退回上一首」在 6.7.56 改为 `failPlayNext`「失败自动下一首」。
+- **6.7.57**：去掉 `WorldMesh.cpp` 四边形预算抽条（`stride` 恒为 1），修复 3D 歌词间歇断横条/虚影；`SELFTEST` 日志版本号同步为 6.7.57。
 
-## 版本变更对照：正式版 v6.7.48 → v6.7.53（供团队同步）
+## 版本变更对照：正式版 v6.7.53 → v6.7.57（供团队同步）
 
-> 说明：本节**只对比 GitHub 上一个正式发行版 `v6.7.48`** 与当前正式版 `6.7.53` 的最终净差异，不把 6.7.49~6.7.52 的中间测试迭代过程算进去。中间测试版为治理本地目录 ANR 曾给列表控件 `CanvasList` 加「可见行视口裁剪」、给后端列表推送加锁/快照与本地扫描单飞，因导致列表只画前几行或空白，已在 `6.7.53` **全部完整撤回**：`ComponentFactory.java` 与 v6.7.48 逐字节一致，后端 `pushList` / `scanLocal` / `scanLocalTree` 均已恢复原实现。
+> 范围说明：本节**只对比 GitHub 上一个正式发行版 `v6.7.53` 与本次正式版 `6.7.57` 的最终净差异**，不把中间测试迭代版 6.7.54、6.7.55、6.7.56 拆开累计。中间加过又撤回的实验项在「删除 / 回滚」一节说明（相对 v6.7.53 净差异为 0）。
 
-### 改动文件总览
-- **后端与 UI 共 10 个源码/配置文件**：
+### 文件改动清单
+- **相对 `v6.7.53` 有改动的源码/配置文件共 4 个：**
   - `src/java/com/immersive/rewrite/Backend.java`
-  - `ui_shell/java/com/immersive/music/ui/`：`UiShell.java`、`UiState.java`、`LegacyLayout.java`、`FormState.java`、`PanelView.java`、`MonetPalette.java`、`Lang.java`
-  - 版本号三处同步：`mod/manifest.json`（`"version": "6.7.53"`）、`package.sh`（`VERSION=6.7.53`）、`Backend.java` 的 `selfTest()` 日志串 `"SELFTEST 6.7.53 start"`。
-- **构建产物刷新**：`assets/ui.dex`、`deps/ui-classes.jar`（`dist/classes.dex` 与 `dist/libmusicmod.so` 打进 levipack，仓库忽略 `dist/`）。
-- **未改动的部分**：所有 C++ 源码与 `libmusicmod.so`（仍为 650,496 B，md5 `bcd31d7617f1490a0fcbb73ce76b65aa`）、`ComponentFactory.java`（列表绘制与 6.7.48 完全一致）、`build.sh`、`ytStream()`/`ytHttpBytes()` 取流下载链路、Spotify 匹配算法、歌词匹配算法。
-- 协作者此前在 `master` 上的文档与模板更新（英文 `README.md` 默认、中文 `README.zh-CN.md`、QQ 群 534396761、`.github/ISSUE_TEMPLATE/`）均已保留。
+  - `src/WorldMesh.cpp`
+  - `mod/manifest.json`（`"version": "6.7.57"`）
+  - `package.sh`（`VERSION=6.7.57`）
+  - `Backend.selfTest()` 日志版本字符串已同步：`"SELFTEST 6.7.57 start"`。
+- **相对 `v6.7.53` 未改动的部分：**
+  - `ui_shell/` 下全部 UI 源码与 `assets/ui.dex`（409,676 B，md5 `11d70c41bde362dff6e73943b5c00612`）完全未动，`ComponentFactory.java` 列表绘制与 `pushList` 机制零改动。
+  - `deps/ui-classes.jar` 内部 `.class` 条目内容完全一致（本地仅 zip 时间戳差异，仓库保留原文件）。
+  - `src/FontPick.cpp`、`src/JavaBridge.cpp`、`src/host.cpp`、`build.sh`、`MusicHttp.java`、`AccountStore.java`、`World.java` 均未改动。
+- **`.levipack` 内的最新编译产物**（`dist/` 已被 gitignore）：
+  - `libmusicmod.so`：629,536 B，md5 `e9efd3ce44d10b9e953c3267dbefb066`（NDK r27c clang 18 + libc++_static 19 交叉编译）。
+  - `classes.dex`：443,896 B，md5 `1423b7072fe7ff08be8807950c967bf8`。
+  - `mod/manifest.json`：954 B，md5 `bdd3bb9e622fdb681920eae01a10ec11`。
+  - `沉浸播放-6.7.57.levipack`：13,573,073 B，md5 `3b080a55ef45dbf4a868a5f41d17cca4`，sha256 `2e87b1985da7c1fef704767f79e066c3b99a56ba30296a747bb902f5b6120fb1`。
 
-### 一、新增（Added）
+### 1. 新增了什么
 
-1. **提示条（toast/hint）不透明度可调**：设置 → 透明度分组新增「提示不透明度」滑块（20%–100%，默认 95%），实时作用于提示条，持久化在 SharedPreferences `nightdeck_layers` 的 `hint` 键（`UiShell.hintOpacity()` / `hintOpacityChanged()`）。
-2. **各源默认喜欢歌单真实名称拉取与持久化**：新增 `Backend.refreshDefaultFavLabelAsync(src)`（30s 节流，后台线程拉取服务端真实默认歌单名，如 YouTube Music 的 `VLLM` 真实标题），结果持久化到 `ui_def_fav_label_<src>`；`sDefaultFavLabel` 改为从 prefs 读回、未拿到时留空。`UiShell.setFavPosLabel` 在目标为默认歌单时自动刷新回显。
-3. **新增 `UiState.localFolderLabel()` 与 `ROLE_FAV_POS` 绑定**：本地源入口行按真实已添加目录显示（无目录「本地目录：点我添加」，1 个「本地目录：名称」，多个「本地目录：首名 等 N 个」），并注册到 `PanelView.ROLE_FAV_POS`，在 `FormState.bind` 与 `LegacyLayout` 中同步刷新；非本地源显示「收藏位置：当前目标」。
-4. **`UiShell.setWorldPresentUi(boolean)` 接口**：由 `Backend.pollWorldPresence()` 每 tick 把 `World.worldPresent()` 推给 UI，用于区分主菜单与进世界加载页。
+1. **播放失败自动下一首 `failPlayNext(int seq, String why)`**：替代原来只弹 toast 或回退上一首的行为。在主线程校验 `seq == sPlaySeq && !sRollbackGuard`，递增 `sPlaySeq` 作废当前失败任务的后续回调，释放失败 `sPlayer` 与暂存播放器，`sFailStreak++` 后调用 `next(true)`（单曲循环 `sPlayMode==2` 在跳转期间临时切为 0，避免单曲坏歌卡死）。若 `T` 为空或 `sFailStreak > max(1, T.size())`，清零并停止自动切歌，toast「多首播放失败，已停止自动切歌」，防止整表死循环。写 `fav.log`（`playFailNext`），确实切到下一首时弹「这首歌播放失败，已自动下一首」。
+2. **按直链 URL 绑定取流元数据 `sYtUrlMeta`**：记录 `URL -> "<fullOk>|<ua>"`，`ytHttpBytesOnce` 按该 URL 自身的客户端 UA 与整首/1MB 标记发送 `User-Agent` 和 `Range`，不再在并发前台与预缓存 `ytStream` 时互相覆盖全局 `sLastYtUa`/`sLastYtPotUsed`。
+3. **同缓存键下载串行锁 `sStreamDlLocks` 与独立临时文件**：相同缓存键的并发下载串行执行，进锁后二次检查已有 `.m4a`，写入 `.<nanoTime>.part` 校验长度后原子 `renameTo`，`finally` 清理临时文件，杜绝前台与预缓存同时写同一个 `.part` 导致文件损坏。
+4. **预缓存单轮互斥 `sPrecacheRunning`**：上一轮预缓存还没结束时不再叠加新线程，避免连点切歌并发下载挤占带宽/触发限流。
+5. **当前播放曲名/歌手状态与统一刷新（`sNowTitle`/`sNowArtist`、`locateTitleOf`/`locateArtistOf`、`syncNowTrackUi()`）**：`applyState()` 改为使用与正在播放音频对应的 `sNowTitle`/`sNowArtist`（在 `P` 与 `DP` 中按 `id` 或 `"x"+src+":"+id` 匹配，找不到再回退），不再盲目按 `T[sIndex]`/`A[sIndex]` 取。
+6. **`visitorData` 网页兜底提取**：当音乐搜索响应未返回 `visitorData` 时，从 YouTube 嵌入页 HTML 中提取 `"VISITOR_DATA"`，保证 VISIONOS 直链请求携带有效访客参数。
+7. **Spotify→YouTube 歌手不一致硬拦截**：`spPickYtMatch` 选出最佳候选后再校验 `artistMatch`（Spotify 歌手或网易云交叉验证歌手 `nativeA` 任一通过即可），都不匹配则拒绝播放（日志 `spMatch REJECT artist mismatch`），不再让翻唱顶替原唱；`artistMatch` 自动剥除 YouTube 频道名尾部的 `- Topic`。
 
-### 二、修改（Changed）
+### 2. 修改了什么
 
-1. **提示条层级与位置**：`UiShell.hint(String)` 的提示 View 改挂到宿主顶层容器（`sHost` 最后一个子 View，`elevation`/`translationZ` 设为 `64dp`，每次弹出 `bringChildToFront` + `bringToFront`），避免被歌词遮罩或滑层挡住；位置放在**面板左下角**内缩 10dp（`positionHintAtPanelBottomLeft()`，按 `panelRect()` 计算）；背景 `0xEE101418` 圆角 8dp 带细描边，11sp 白字，显示时长 2.6s。
-2. **本地目录页交互与生命周期**：
-   - `UiShell` 本地处理 `localpage.open` / `localpage.close`（`openLocalPage` 同状态去重，仅关闭态重复关闭直接 return，避免后端与 UI 双触发连续重建面板）。
-   - `local.remove=` 在 UI 侧先从 `sState.localFolderNames` 乐观移除并立即 `bindState()` 刷新按钮文案，后端再持久化并回推确认。
-   - `Backend.LocalTreeFragment` 新增 `dismissSelf()`：SAF 文件夹选择器返回（无论是否选中）以及启动选择器抛异常时，主动从 FragmentManager 移除自身，避免透明 Fragment 残留挡住后续触摸。
-   - `Backend` 的 `localpage.close` 处理补 `pushLocalFolders()`，init 时补 `pushLocalFolders()` 保证目录列表启动即同步。
-3. **登录按钮文案与扫码登录目标源**：`UiState.loginLabel()` 补全各源分支（酷狗概念「扫码登录（酷狗概念）」、酷狗「扫码登录（酷狗）」、网易云「登录 网易云音乐」、QQ「登录 QQ 音乐」、Spotify「登录 Spotify」、YouTube Music「登录 YouTube Music」、本地「本地音乐无需登录」），`Lang.java` 补对应英文词条；登录按钮 action 改为 `login.qr=<sourceIndex>`，`Backend` 的 `login.qr` 按携带的源下标启动登录，不再误用当前源。酷狗扫码页标题按品牌区分「酷狗概念版」/「酷狗」。
-4. **进世界加载页显隐规则**：`UiShell` 维护 `sMenuBase`（`ps==1`、世界正在渲染或容器打开时记为 1，`mn==0` 时记为 0）。同时开启「离开世界继续播放」与「打开容器/暂停页隐藏」时，从主菜单进入世界的加载进度页（`continueOutsideWorld && !onPauseScreen && sMenuBase == 0`）保持显示 UI；游戏内主菜单态以外的隐藏规则不变。
-5. **收藏位置文案兜底与选中即时回显**：`UiState.favPosLabel` 初始值与空值兜底由「我喜欢」改为通用词「默认喜欢」（拿到服务端真实名后替换为真实名）；点选 `favpos.set=` 时立即用所选歌单名更新 `sState.favPosLabel` 并刷新。
+1. **切歌流程（`playSourceTrack` 与 `playLocalTrack`）**：统一切歌时先 `parkCurrentPlayer()` + `releaseParkedPlayer()` **立即停止上一首声音**，更新 `sNowTitle`/`sNowArtist` 并调用 `syncNowTrackUi()`（切来源标签、清空并异步加载封面、加载歌词、刷新控制栏与 `applyState()`，不重推列表）。`parkCurrentPlayer`/`releaseParkedPlayer` 仅用于干净释放旧播放器，**不做失败回退**。
+2. **远端与本地播放器回调（`playRemotePrepared` 取代原 `playRemote`，以及 `playLocalTrack`）**：入口捕获 `seq`；`onPrepared` 校验 `seq == sPlaySeq && p == sPlayer`，过期回调立即释放播放器；正常准备完成时释放暂存播放器、设音量、播放、清零 `sFailStreak`、推送 `UiShell.setTrackSource(code(sPlaySrc))`。`onError` 与 prepare 异常均改为调用 `failPlayNext`，不再只弹错误提示后停住。
+3. **Spotify（源 5）取流重试**：每次播放先调一次 `spPickYtMatch`，外层最多重试 3 次调用 `ytDownloadStream(ytStream(m.vid), "spv2_" + id + "_" + m.vid)`——每次重试都重新 `ytStream` 换新直链，同时缓存键与预缓存一致。失败写 `fav.log`（`playSourceTrack FAIL` / `spAudio attempt`）并走 `failPlayNext`。
+4. **`spPickYtMatch` 跨语言候选打分收紧**：歌手名文字对不上时，`durDiff <= 8s` 加分由 `+65` 改为 `-20`，`<= 15s` 由 `+20` 改为 `-60`；跨语言原唱须通过 `nativeA` 原生歌手匹配确认，不能仅凭时长接近放行。
+5. **用户主动操作清零失败计数**：`playDisplay`、手动 `next`、`queue.select`（队列视图）清零 `sFailStreak`；`stopPlayerOnly()` 同时清零 `sFailStreak`、清空 `sNowTitle`/`sNowArtist` 与封面，并释放暂存播放器。
 
-### 三、删除（Removed）
+### 3. 删除 / 回滚了什么（相对 v6.7.53 净差异）
 
-- **删除硬编码默认喜欢歌单名**：删除 `sDefaultFavLabel` 里写死的「我喜欢 / 喜欢的音乐」初始值（统一先显示「默认喜欢」，再从服务端拉真实歌单名替换并持久化）。
-- **删除中间测试版的列表改动（相对 6.7.48 净差异为 0）**：6.7.51/6.7.52 曾加入的 `CanvasList` 可见行裁剪（`getClipBounds` / `ScrollView` 视口计算）、`Backend.pushList` 的 `sListLock` 快照与 `scanLocal` 单飞+临时列表替换，已全部撤回，恢复为 6.7.48 原实现。
-- 未删除任何现有功能、缓存文件或歌源。
+- **回滚 6.7.55 的 VISIONOS 端点改动**：`ytStream` 的 `apiBase` 恢复原实现——`VISIONOS` 走 `https://www.youtube.com`（`WEB_REMIX` 仍走 `https://music.youtube.com`）。中间测试证明 `music.youtube.com` 下发的 VISIONOS 直链整首请求全部 HTTP 403，而 `www.youtube.com` 下发的直链可正常整首下完。
+- **回滚 6.7.55 的 `TOO_BIG` 异常类型改动**：超限恢复抛普通 `Exception("TOO_BIG ...")`，恢复原有重试语义，不再落入 `ytHttpBytes` 的 `IOException` 退避重试。
+- **移除 6.7.55 的「失败回退上一首」设计**：`rollbackFailedPlay` 不存在于 6.7.57，播放失败统一走 `failPlayNext` 前进到下一首。
+- **移除匹配结果用 YouTube 缩略图覆盖 Spotify 封面的逻辑**：`spPickYtMatch` 不再调用 `rememberCover(5, spId, "https://i.ytimg.com/...")`；`rememberCover` 在已知 Spotify 官方非 `ytimg` 封面时忽略 `ytimg.com` 覆盖。
+- **未删除任何既有功能、设置项、缓存文件或音源**；`ComponentFactory.java` 与列表渲染未动。
 
-### 四、修复（Fixed）
+### 4. 修复了什么
 
-1. **修复添加本地目录后入口按钮仍显示「点我添加」、移除目录不即时刷新**：原按钮文案写死「本地目录：点此添加」，且后端用 `n.startsWith("local.remove=")` 匹配已被 `=` 拆开的 action（`n` 此时为 `"local.remove"`）导致永远进不去分支。现改为按真实目录列表生成文案并随 `bind` 刷新，后端判断改为 `"local.remove".equals(n)`，UI 侧同步乐观移除。
-2. **修复本地目录页打开后无法关闭/返回**：`LegacyLayout` 的 `addSheet` 缺少 `"local"` 分支，导致本地目录管理页没有标题栏与关闭按钮；已补 `"local"` 分支（标题「本地目录」，关闭动作 `localpage.close`），并让 `UiShell` 本地处理开关页，配合 `dismissSelf()` 清理透明 Fragment。
-3. **修复 3D 歌词颜色设置点色块后选中框不转、重开页面才更新，以及跳回顶部**：根因是 `colorSwatch` 未设带索引的 `tag`，且初版按 `tag="wcolor:"+idx` 误用 `substring(6)` 截出 `":3"` 导致 `parseInt` 抛异常被吞。现给色块设置 `tag="wcolor:"+wci`，`refreshWorldColorSwatches` 用 `substring("wcolor:".length())` 正确解析；点击 `world.color=` 原地递归刷新色块选中描边（选中为 `C_ACCENT` 2.4dp 描边，未选中清背景）并立即上报后端换色，同时 `setWorld` 回调检测到 `colorIdx` 变化时也原地刷新，**不重建面板、不丢滚动位置**。
-4. **修复提示「已收藏」被 3D 歌词/面板内容挡住**：提示 View 挂在顶层宿主 `sHost` 并置顶（见「修改」第 1 条），不再被歌词遮罩覆盖。
-5. **修复重启后启动主题（Monet 配色）不自动加载、显示默认琥珀色**：`MonetPalette.init()` 读回持久化的 `monet_seed` 后未调用 `recompute()`，导致派生色板未更新、要点一次预设才生效；现已在 `applyToLegacy()` 前补 `recompute()`。
-6. **修复收藏位置按钮名称与实际歌单不一致、候选第 0 项名称重复或错误**：默认名不再写死「我喜欢」，后台拉真实名并持久化，第 0 项与按钮回显同源。
+1. **3D 世界歌词频繁变成断横条 / 半透明虚影（`WorldMesh.cpp`）**：原逻辑在 `drawRuns` 与正文 16 档提交处按 `stride = ceil(totalRuns / kQuadBudget)`（`kQuadBudget = 2400 * panelRaster / 34`）计算步长，并跳过 `emitIdx % stride != 0` 的横条。光栅 66 时 `kQuadBudget` 约 4658，正常一句话合并横条后就容易超预算，导致整条横笔画被按模数抽掉，只剩孤立几像素高的短横条或缺块；字数少不超预算时正常，因此表现为「无规律时好时坏」。**修复**：两处 `stride` 恒定为 `1`，所有合并横条每帧完整提交，用户自选的 3D 方案和发光参数保持不变。
+2. **Spotify 突然完全不能播（大量 HTTP 403）回归**：根因是 6.7.55 改了 `apiBase` 和 `TOO_BIG` 异常处理，已原样回滚。发布前用 Python 网络实测确认 `www.youtube.com` VISIONOS 直链 + `X-Goog-Visitor-Id` + `Range: bytes=0-` 可在约 5 秒内完整下完 4,939,666 B 与 4,915,377 B 文件（HTTP 206，字节数与 `contentLength` 一致）；维护者实机确认 Spotify 恢复可用。
+3. **切歌只换音频不带名字/封面/歌词（或反过来）**：通过立即停旧播放器 + 统一 `syncNowTrackUi()` + 按 `id` 定位歌名歌手 + `onPrepared` 校验 `seq` 修复，维护者实机确认正常。
+4. **播放失败卡住只弹 toast 或退回上一首**：改为有防死循环上限的 `failPlayNext` 自动下一首，维护者实机确认正常。
+5. **Spotify 官方封面变成 YouTube 视频缩略图 / 越点封面越变**：在 `spPickYtMatch` 与 `rememberCover` 双重拦截 `ytimg` 覆盖。
+6. **跨语言同名翻唱顶替原唱**：收紧歌手不匹配时的时长加分并加歌手硬拦截（如《海阔天空》不再误放翻唱版导致音频与歌词不符）。
 
-### 五、实机验证与未验证项说明
+### 5. 本版验证状态与边界
 
-- **已实机确认（维护者真机）**：
-  - 全部歌源列表绘制在撤回裁剪后恢复正常（维护者确认「可以了」，并授权推送发布）。
-  - 6.7.48 既有功能（Spotify 原唱匹配与播放、歌词对齐、收藏位置基础链路）维持已验证状态。
-- **代码已实现并部署 9 实例（文件 md5 与 manifest 已逐份核对一致），但以下单项未获维护者逐项明确实机确认**：
-  - 提示条位于面板左下角的实际位置观感、不被歌词遮挡、以及「提示不透明度」滑块调节效果。
-  - 本地目录按钮文案在 SAF 添加/移除后的即时刷新、本地目录管理页关闭按钮、以及此前本地目录 SAF 返回时的 ANR 是否还会复现（注：中间版为此加的列表裁剪/扫描并发改动已全部撤回，仅保留 `openLocalPage` 同状态去重与 `dismissSelf()`；SAF 返回触发 MC OpenGL context lost 的外部因素仍存在，需实机观察）。
-  - 3D 颜色色块选中框即时移动且停留在当前滚动位置。
-  - 冷启动后 Monet 主题自动应用、进世界加载页在双开关开启时的显隐、酷狗概念版扫码登录入口、各源默认喜欢歌单真实名称自动拉取回显。
-- **沿用未验证项**：手柄输入、跨天 0 点自动整份刷新仍未专门实机验证（同 6.7.48）。
+- **维护者实机已确认（6.7.57）**：
+  - Spotify 及整体播放恢复正常（6.7.56 确认「其他都好了」，6.7.57 完整保留同一套播放 Java 逻辑）。
+  - 失败自动下一首、切歌名字/封面/歌词同步在 6.7.56 实机确认正常（6.7.57 同一份逻辑）。
+  - 3D 歌词断横条/发虚问题在 6.7.57 实机确认通过（维护者回复「可以了」）。
+- **最终 6.7.57 构建说明**：与维护者测 3D 歌词通过的二进制相比，正式版只在 `Backend.java` 中把 `SELFTEST` 日志字符串从 6.7.56 同步为 6.7.57；`libmusicmod.so` 逐字节完全相同。9 个实例已全部更新并逐份回读 md5 一致。
+- **部署核对**：`.levipack` 内嵌 `classes.dex`/`ui.dex`/`libmusicmod.so`/`manifest.json` 与 `dist/` 逐字节比对一致，并已核对 9 个部署实例文件 md5。
+- **仍未专门实测（与 6.7.53 相同）**：手柄输入（无硬件）、跨天 0 点自动整份刷新（未挂机跨零点）、QQ/网易云/自建 YouTube Music 歌单作为自选收藏位置的端到端写入。
 
 ## 已知限制与未验证项
 
