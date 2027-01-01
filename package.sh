@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd)
-VERSION=6.7.57
+VERSION=6.7.127
 TMP=${TMPDIR:-/tmp}/musicmod-pkg-$$
 rm -rf "$TMP"
 # 6.5.18：把 dist 里所有旧版本包一并清掉，否则旧包残留会被当成新包发出去

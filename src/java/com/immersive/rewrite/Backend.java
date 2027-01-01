@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package com.immersive.rewrite;
 
 import android.app.Activity;
@@ -70,6 +71,8 @@ public final class Backend {
     private static boolean sParkedWasPlaying = false;
     private static boolean sPrepared, sPlaying;
     private static int sPos, sDur, sIndex = -1;
+    private static int sStallPos = -1;
+    private static long sStallSince = 0L, sStallToastAt = 0L;
     private static int sSource = 3; // 0 KC, 1 KG, 2 NE, 3 LC, 4 QQ
     private static final ArrayList<String> ALL_T = new ArrayList<>();
     private static final ArrayList<String> ALL_A = new ArrayList<>();
@@ -101,8 +104,15 @@ public final class Backend {
     private static boolean sQueueView;
     private static int sAlpha = 85;
     private static boolean sGuiGate, sReverb, sUpload, sMiniOff, sMiniCover, sAutoPlay, sContinue, sEnglish;
+    /** 6.7.108：界面语言 0 中 / 1 英 / 2 日 / 3 韩 / 4 俄。 */
+    private static int sLangIdx = 0;
+    /** 6.7.69：歌词翻译目标语言：0 中文 1 English 2 日本語 3 한국어 4 Русский。 */
+    private static int sTransLang = 0;
+    private static final String[] TRANS_LANG_CODES = {"zh-CN", "en", "ja", "ko", "ru"};
     /** 6.7.38：是否加载歌曲封面（关：不下载也不显示，封面位用首字母）。 */
     private static boolean sCoverLoad = true;
+    /** 6.7.102：歌曲列表行首显示封面（开关 ui_list_cover）。 */
+    private static boolean sListCover = true;
     private static boolean sLastWorldPresent;
     // 默认：3D 开、逐词显示开、字体发光/穿墙关；方向锁定关，其余跟随组 5 项开；
     // 逐字抖动/相邻字合并/弹出特效开；地面发光关。
@@ -115,6 +125,8 @@ public final class Backend {
     private static final int[] WORLD_COLORS = {0xFFFFFFFF, 0xFFE7B26B, 0xFF72B8E8, 0xFF8FC98A, 0xFFB39AE8, 0xFFEA8D78, 0xFFE89AB8};
     private static int worldColorArgb(int idx) { final int i = Math.max(0, Math.min(WORLD_COLORS.length - 1, idx)); return WORLD_COLORS[i]; }
     private static int sPopPreset = 0, sExitPreset = 0;
+    /** 6.7.103：3D 歌词配色（0 纯色 / 1 水平渐变 / 2 彩虹 / 3 极光）。 */
+    private static int sWorldGrad = 0;
     private static int sWorldScheme = 0; // 0 本项目 / 1 上游 6.4.2 3D 方案
     private static boolean sStarted;
     private static int sLoadSeq = 0;
@@ -133,6 +145,8 @@ public final class Backend {
     private static final java.util.HashMap<String, Page> sTodayMem = new java.util.HashMap<>();
     /** 6.7.41：各（源,页签身份）当前已知的置顶歌单 id（用于追加后同步刷置顶页签显示）。 */
     private static final java.util.HashMap<String, String> sTodayPinId = new java.util.HashMap<>();
+    /** 6.7.60：是否允许推荐播完自动往播放队列 T 追加新歌（默认关闭，队列只保留用户自己添加的内容）。 */
+    private static boolean sAutoQueueContinue = false;
     /** 6.7.41：今日歌单文件里的当天日期，供 sTick 跨天检测。 */
     private static String sTodayDateStr = "";
     private static long sRecDateCheckAt = 0L;
@@ -147,6 +161,8 @@ public final class Backend {
     private static int sQueueSource = 3;
     // ── 用户自定义队列（命名队列，不是上面的当前播放队列 T）──
     private static final ArrayList<NamedQueue> sNamedQueues = new ArrayList<>();
+    /** 6.7.104（合并自协作者 6.6.20）：播放队列模式 0=单级（直接追加当前队列）/ 1=二级（命名队列）。 */
+    private static int sQueueMode = 1;
     private static int sQueueViewIdx = -1;
     private static boolean sQueueResolving;
     private static QTrack sQueueAddPending;
@@ -202,6 +218,17 @@ public final class Backend {
                     UiShell.updateProgressMs(sPos, sDur, sPlaying);
                 } catch (Throwable ignored) {}
             }
+            // 6.7.68：播放中位置长时间不动→提示可能正在缓冲/放广告
+            if (sPlaying && sPrepared) {
+                final long nowT = SystemClock.uptimeMillis();
+                if (sPos != sStallPos) { sStallPos = sPos; sStallSince = nowT; }
+                else if (sStallSince > 0L && nowT - sStallSince > 8000L && nowT - sStallToastAt > 15000L) {
+                    sStallToastAt = nowT;
+                    toast("正在缓冲…（可能是广告或网络慢）");
+                }
+            } else {
+                sStallPos = -1; sStallSince = 0L;
+            }
             update3dLyric();
             pollWorldPresence();
             long now = SystemClock.uptimeMillis();
@@ -240,9 +267,17 @@ public final class Backend {
             r.close();
             final JSONObject o = new JSONObject(sb.toString());
             if (o.has("enabled")) sModEnabled = o.optBoolean("enabled", true);
+            sAutoQueueContinue = o.optBoolean("autoQueueContinue", false);
             final String lang = o.optString("language", "");
             if ("en".equalsIgnoreCase(lang)) sEnglish = true;
             else if ("zh".equalsIgnoreCase(lang)) sEnglish = false;
+            else {
+                // 6.7.67：没写 / 写 auto → 跟系统语言（英文设备默认英文）
+                try {
+                    final String loc = java.util.Locale.getDefault().getLanguage();
+                    sEnglish = !(loc != null && loc.toLowerCase().startsWith("zh"));
+                } catch (Throwable ignored2) {}
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -316,6 +351,22 @@ public final class Backend {
     }
 
     public static boolean start(final Activity activity, final String modRoot, final String dataDir) {
+        sModRoot = modRoot == null ? "" : modRoot;
+        // 6.7.65：cape_diag=9 时 Java 层也完全休眠（不挂面板/不联网/不起定时器）
+        try {
+            if (!sModRoot.isEmpty()) {
+                final java.io.File df = new java.io.File(sModRoot + "/data/cape_diag.txt");
+                if (df.isFile()) {
+                    final java.io.BufferedReader br = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(new java.io.FileInputStream(df), "UTF-8"));
+                    final String ln = br.readLine();
+                    br.close();
+                    if (ln != null && ln.trim().startsWith("9")) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
         sActivity = activity;
         sDataDir = dataDir == null ? "" : dataDir;
         sModRoot = modRoot == null ? "" : modRoot;
@@ -355,6 +406,9 @@ public final class Backend {
         try {
             UiShell.setMiniCover(sMiniCover);
             UiShell.setCoverLoad(sCoverLoad);   // 6.7.38
+            UiShell.setQueueMode(sQueueMode);   // 6.7.104
+            UiShell.setLangIndex(sLangIdx);     // 6.7.108
+            UiShell.setListCover(sListCover);   // 6.7.102
         } catch (Throwable ignored) {}
         // 尽早应用 3D 字体选择：主机启动时默认 Builtin，这里在进世界前把保存的
         // 内置/系统/导入字体切回来（init 里还会再应用一次作为兜底）。
@@ -389,6 +443,15 @@ public final class Backend {
                         }).start();
                     }
                 }, 12000);
+            }
+        } catch (Throwable ignored) {}
+
+        // 6.7.101：自检播放入口 —— <modRoot>/selftest_play.txt 存在时，等 1100s 后自动点播（进世界后才会有 3D 歌词），结果写 sp_login.log。
+        try {
+            final File spf = new File(sModRoot, "selftest_play.txt");
+            if (spf.exists()) {
+                spf.delete();
+                new Thread(new Runnable() { @Override public void run() { selfTestPlay(); } }).start();
             }
         } catch (Throwable ignored) {}
 
@@ -478,6 +541,10 @@ public final class Backend {
             sMiniCover = sPrefs.getBoolean("ui_mini_cover", sMiniCover);
             sAutoPlay = sPrefs.getBoolean("ui_auto", sAutoPlay);
             sCoverLoad = sPrefs.getBoolean("ui_coverload", sCoverLoad);
+            sQueueMode = Math.max(0, Math.min(1, sPrefs.getInt("ui_queue_mode", sQueueMode)));
+            sLangIdx = Math.max(0, Math.min(4, sPrefs.getInt("ui_lang", sLangIdx)));
+            sListCover = sPrefs.getBoolean("ui_list_cover", sListCover);
+            sTransLang = Math.max(0, Math.min(4, sPrefs.getInt("ui_trans_lang", sTransLang)));
             sContinue = sPrefs.getBoolean("ui_continue", sContinue);
             sEnglish = sPrefs.getBoolean("ui_english", sEnglish);
             sGuiGate = sPrefs.getBoolean("ui_guigate", sGuiGate);
@@ -491,7 +558,8 @@ public final class Backend {
                 sPrefs.edit().putBoolean("ui_world_mask_migrated", true).apply();
             }
             sWorldMask = loadedMask;
-            sPopPreset = Math.max(0, Math.min(2, sPrefs.getInt("ui_world_pop_preset", sPopPreset)));
+            sPopPreset = Math.max(0, Math.min(9, sPrefs.getInt("ui_world_pop_preset", sPopPreset)));
+            sWorldGrad = Math.max(0, Math.min(3, sPrefs.getInt("ui_world_grad", sWorldGrad)));
             sExitPreset = Math.max(0, Math.min(4, sPrefs.getInt("ui_world_exit_preset", sExitPreset)));
             sWorldScheme = Math.max(0, Math.min(1, sPrefs.getInt("ui_world_scheme", sWorldScheme)));
             sWorldFontMode = sPrefs.getInt("ui_3d_font_mode", 0);
@@ -524,6 +592,8 @@ public final class Backend {
                     if (one != null && !one.trim().isEmpty()) sLocalTrees.add(one.trim());
                 }
             }
+            // 6.7.76：读本地音乐收藏文件（data/local_fav.txt）
+            loadLocalFav();
             // 旧跨源播放列表系统已删除：清掉历史遗留配置键。
             sPrefs.edit().remove("ui_cross_refs").apply();
         } catch (Throwable ignored) {
@@ -546,6 +616,10 @@ public final class Backend {
                     .putBoolean("ui_mini_cover", sMiniCover)
                     .putBoolean("ui_auto", sAutoPlay)
                     .putBoolean("ui_coverload", sCoverLoad)
+                    .putInt("ui_queue_mode", sQueueMode)
+                    .putInt("ui_lang", sLangIdx)
+                    .putBoolean("ui_list_cover", sListCover)
+                    .putInt("ui_trans_lang", sTransLang)
                     .putBoolean("ui_continue", sContinue)
                     .putBoolean("ui_english", sEnglish)
                     .putBoolean("ui_guigate", sGuiGate)
@@ -559,6 +633,7 @@ public final class Backend {
                     .putInt("ui_world_delay", sDelay)
                     .putInt("ui_world_glow", sGlow)
                     .putInt("ui_world_pop_preset", sPopPreset)
+                    .putInt("ui_world_grad", sWorldGrad)
                     .putInt("ui_world_exit_preset", sExitPreset)
                     .putInt("ui_world_scheme", sWorldScheme)
                     .putInt("ui_world_ground", sGround)
@@ -681,6 +756,7 @@ public final class Backend {
         sInited = true;
         try {
             UiShell.setVisible(true);
+            try { actionLog("[start] lowEndRender=" + sLowEndRender + " model=" + android.os.Build.MODEL + " sdk=" + android.os.Build.VERSION.SDK_INT); } catch (Throwable ignored) {}
             UiShell.setThemeMode("auto");
             UiShell.setLyricPageOpen(false);
             UiShell.setLyrics(new String[0]);
@@ -724,6 +800,7 @@ public final class Backend {
             applyState();
             pushLocalFolders();
             refreshDefaultFavLabelAsync(sSource);
+            ytProbeAsync();   // 6.7.81：开局自检 YT 登录态能不能过音乐视频
             // 显示「当前（源, 页签）今天的歌单」，只读本地，不做网络覆盖
             if (sSource == 3) {
                 final int token3 = beginListLoading();
@@ -925,11 +1002,23 @@ public final class Backend {
         try {
             if (sModRoot == null || sModRoot.isEmpty()) return;
             final File f = new File(sModRoot, "ui_action.log");
+            rotateIfBig(f, 2L * 1024 * 1024);
             final StringBuilder sb = new StringBuilder();
             sb.append(msg).append((char) 10);
             final FileOutputStream fo = new FileOutputStream(f, true);
             fo.write(sb.toString().getBytes("UTF-8"));
             fo.close();
+        } catch (Throwable ignored) {}
+    }
+
+    /** 6.7.63：日志超过上限时旧文件存成 .1（具防无限增长）。 */
+    private static void rotateIfBig(File f, long maxBytes) {
+        try {
+            if (f != null && f.length() > maxBytes) {
+                final File old = new File(f.getPath() + ".1");
+                if (old.exists()) old.delete();
+                f.renameTo(old);
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -1475,17 +1564,47 @@ public final class Backend {
     }
 
     /** 6.5.57：YouTube 登录态请求要带 SAPISIDHASH（只发 Cookie 时 InnerTube 不认登录）。 */
-    private static String ytAuthH() {
+    private static String ytAuthH() { return ytAuthHFor("https://music.youtube.com"); }
+
+    /** 6.7.79：origin 可传（www.youtube.com 的 player 请求要用 www 的 sapisidhash）。 */
+    /** 6.7.114：照 yt-dlp 的 _get_sid_authorization_header / _generate_cookie_auth_headers：
+     *  SAPISIDHASH + SAPISID1PHASH + SAPISID3PHASH 三个方案一起发，
+     *  再加 X-Goog-AuthUser（ytcfg 的 SESSION_INDEX）、X-Goog-PageId（DELEGATED_SESSION_ID）、
+     *  X-Youtube-Bootstrap-Logged-In。 */
+    private static String ytAuthHFor(String origin) {
         try {
             if (sYTCookie == null || sYTCookie.isEmpty()) return "";
             String sid = ckGet(sYTCookie, "SAPISID");
-            if (sid.isEmpty()) sid = ckGet(sYTCookie, "__Secure-3PAPISID");
-            if (sid.isEmpty()) return "";
+            final String sid3 = ckGet(sYTCookie, "__Secure-3PAPISID");
+            final String sid1 = ckGet(sYTCookie, "__Secure-1PAPISID");
+            if (sid.isEmpty()) sid = sid3;
             final long ts = System.currentTimeMillis() / 1000L;
-            final String origin = "https://music.youtube.com";
-            final String sha = sha1Hex(ts + " " + sid + " " + origin);
-            return "Authorization: SAPISIDHASH " + ts + "_" + sha
-                    + "\nX-Goog-AuthUser: 0\nOrigin: " + origin + "\nX-Origin: " + origin;
+            final StringBuilder sbH = new StringBuilder();
+            if (!sid.isEmpty()) {
+                sbH.append("SAPISIDHASH ").append(ts).append('_')
+                        .append(sha1Hex(ts + " " + sid + " " + origin));
+            }
+            if (!sid1.isEmpty()) {
+                if (sbH.length() > 0) sbH.append(' ');
+                sbH.append("SAPISID1PHASH ").append(ts).append('_')
+                        .append(sha1Hex(ts + " " + sid1 + " " + origin));
+            }
+            if (!sid3.isEmpty()) {
+                if (sbH.length() > 0) sbH.append(' ');
+                sbH.append("SAPISID3PHASH ").append(ts).append('_')
+                        .append(sha1Hex(ts + " " + sid3 + " " + origin));
+            }
+            if (sbH.length() == 0) return "";
+            final StringBuilder out = new StringBuilder();
+            out.append("Authorization: ").append(sbH)
+                    .append("\nX-Goog-AuthUser: ").append(sYtSessionIdx > 0 ? sYtSessionIdx : 0)
+                    .append("\nOrigin: ").append(origin)
+                    .append("\nX-Origin: ").append(origin)
+                    .append("\nX-Youtube-Bootstrap-Logged-In: true");
+            if (sYtPageId != null && !sYtPageId.isEmpty()) {
+                out.append("\nX-Goog-PageId: ").append(sYtPageId);
+            }
+            return out.toString();
         } catch (Throwable t) { return ""; }
     }
 
@@ -1693,12 +1812,202 @@ public final class Backend {
     /** 6.7.54：按直链 URL 绑定取流时的 UA 与是否可整首下，避免预缓存与前台并发 ytStream 互相覆盖全局 sLastYtUa/sLastYtPotUsed。 */
     private static final java.util.Map<String, String> sYtUrlMeta = new java.util.concurrent.ConcurrentHashMap<>();
 
+    // ===== 6.7.93\uff1ayt-dlp EJS \u89e3\u7b7e\uff08signatureCipher \u7684 s \u4e0e n\uff09\u2014\u2014\u5728 WebView \u91cc\u8dd1 yt.solver.*.min.js =====
+    private static void jscWriteFile(File f, String text) throws Exception {
+        final FileOutputStream fo = new FileOutputStream(f, false);
+        try { fo.write(text.getBytes("UTF-8")); } finally { try { fo.close(); } catch (Throwable ignored) {} }
+    }
+
+    private static String jscReadFile(File f) throws Exception {
+        final java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        final FileInputStream fi = new FileInputStream(f);
+        try {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = fi.read(buf)) > 0) bo.write(buf, 0, n);
+        } finally { try { fi.close(); } catch (Throwable ignored) {} }
+        return new String(bo.toByteArray(), "UTF-8");
+    }
+
+    /** 6.7.96：自己去 watch 页拿 STS + PLAYER_JS_URL（pot 走缓存时 ytPoToken 不会去拉页）。 */
+    private static void ytFetchPlayerCfg() {
+        try {
+            final String ck = ytCookieHeader();
+            final String vid0 = (sYtLastVid == null || sYtLastVid.isEmpty()) ? "svrIaiM-5Y0" : sYtLastVid;
+            final String h = http("GET", "https://www.youtube.com/watch?v=" + vid0 + "&app=desktop",
+                    "User-Agent: " + ua() + "\nAccept: text/html"
+                            + ((ck != null && !ck.isEmpty()) ? ("\nCookie: " + ck) : ""), null);
+            try {
+                final int si = h.indexOf("\"STS\":");
+                if (si > 0 && sYtSts <= 0) {
+                    int p0 = si + 6, e0 = p0;
+                    while (e0 < h.length() && h.charAt(e0) >= '0' && h.charAt(e0) <= '9') e0++;
+                    if (e0 > p0) sYtSts = Integer.parseInt(h.substring(p0, e0));
+                }
+            } catch (Throwable ignored) {}
+            try {
+                final int pj = h.indexOf("\"PLAYER_JS_URL\":\"");
+                if (pj > 0) {
+                    final int q1 = pj + 17;
+                    final int q2 = h.indexOf('"', q1);
+                    if (q2 > q1) {
+                        final String js0 = h.substring(q1, q2).replace("\\/", "/");
+                        if (js0.length() > 3) sYtPlayerJsUrl = js0;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            spDiag("ytFetchPlayerCfg sts=" + sYtSts + " playerUrl=" + sYtPlayerJsUrl);
+        } catch (Throwable t) { spDiag("ytFetchPlayerCfg EX " + t); }
+    }
+
+    private static WebView sJscWeb;
+    private static void ensureJscWeb() {
+        try {
+            if (sJscWeb == null) {
+                WebView w = new WebView(sActivity);
+                android.webkit.WebSettings ws = w.getSettings();
+                ws.setJavaScriptEnabled(true);
+                sJscWeb = w;
+                sJscWeb.loadUrl("about:blank");
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static String jscEvalRaw(final String script, int timeoutMs) {
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final String[] out = new String[1];
+        sMain.post(new Runnable() { @Override public void run() {
+            try {
+                ensureJscWeb();
+                if (sJscWeb == null) { latch.countDown(); return; }
+                sJscWeb.evaluateJavascript(script, new android.webkit.ValueCallback<String>() {
+                    @Override public void onReceiveValue(String v) { out[0] = v; latch.countDown(); }
+                });
+            } catch (Throwable t) { latch.countDown(); }
+        }});
+        try { latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) {}
+        return out[0];
+    }
+
+    private static void jscEnsureScripts() throws Exception {
+        if (sJscCore != null && !sJscCore.isEmpty() && sJscLib != null && !sJscLib.isEmpty()) return;
+        final String root = (sModRoot != null && !sModRoot.isEmpty()) ? sModRoot : sDataDir;
+        final File dir = new File(root, "jsc");
+        if (!dir.isDirectory()) dir.mkdirs();
+        final File fc = new File(dir, "yt.solver.core.min.js");
+        final File fl = new File(dir, "yt.solver.lib.min.js");
+        final String base = "https://github.com/yt-dlp/ejs/releases/download/0.9.0/";
+        if (!fc.isFile()) jscWriteFile(fc, http("GET", base + "yt.solver.core.min.js", "User-Agent: " + ua(), null));
+        if (!fl.isFile()) jscWriteFile(fl, http("GET", base + "yt.solver.lib.min.js", "User-Agent: " + ua(), null));
+        sJscCore = jscReadFile(fc);
+        sJscLib = jscReadFile(fl);
+        spDiag("jsc scripts core=" + (sJscCore == null ? -1 : sJscCore.length())
+                + " lib=" + (sJscLib == null ? -1 : sJscLib.length()));
+    }
+
+    /** \u8fd4\u56de results[challenge]\uff1bsig \u65f6\u662f\u7d22\u5f15\u4e32\uff0cn \u65f6\u662f\u7b54\u6848\u4e32\u3002 */
+    private static String jscSolve(String type, String challenge, int timeoutMs) throws Exception {
+        if (sYtPlayerJs == null || sYtPlayerJs.isEmpty()) {
+            if (sYtPlayerJsUrl == null || sYtPlayerJsUrl.isEmpty()) ytFetchPlayerCfg();
+            if (sYtPlayerJsUrl == null || sYtPlayerJsUrl.isEmpty()) throw new Exception("\u6ca1\u6709 PLAYER_JS_URL");
+            final String pu = sYtPlayerJsUrl.startsWith("http") ? sYtPlayerJsUrl : ("https://www.youtube.com" + sYtPlayerJsUrl);
+            sYtPlayerJs = http("GET", pu, "User-Agent: " + ua(), null);
+            spDiag("jsc playerJs len=" + (sYtPlayerJs == null ? -1 : sYtPlayerJs.length()) + " url=" + pu);
+        }
+        jscEnsureScripts();
+        final JSONArray reqs = new JSONArray();
+        final JSONObject req = new JSONObject();
+        req.put("type", type);
+        req.put("challenges", new JSONArray().put(challenge));
+        reqs.put(req);
+        final JSONObject data = new JSONObject();
+        data.put("type", "player");
+        data.put("player", sYtPlayerJs);
+        data.put("requests", reqs);
+        data.put("output_preprocessed", false);
+        final String js = sJscLib
+                + "\nfunction require(name){var r=(typeof lib!=='undefined'&&lib)?(lib.lib||lib):null;if(!r)throw 'Missing library: '+name;return r[name];}\n"
+                + "if(typeof structuredClone!=='function'){function structuredClone(x){return JSON.parse(JSON.stringify(x));}}\n"
+                + sJscCore
+                + "\nglobalThis.__jscOut={state:'running'};(function(){try{var o=jsc.default(" + data.toString()
+                + ");globalThis.__jscOut={state:'ready',value:JSON.stringify(o)};}catch(e){globalThis.__jscOut={state:'error',value:String(e)}}})();";
+        jscEvalRaw("globalThis.__jscOut=null;", 3000);
+        jscEvalRaw(js, 4000);
+        String val = "";
+        final long tj = System.currentTimeMillis();
+        while (System.currentTimeMillis() - tj < timeoutMs) {
+            final String rawj = jsVal(jscEvalRaw("JSON.stringify(globalThis.__jscOut)", 2500));
+            if (rawj != null && rawj.length() > 2) {
+                try {
+                    final JSONObject oj = new JSONObject(rawj);
+                    final String stj = oj.optString("state", "");
+                    if ("ready".equals(stj)) { val = oj.optString("value", ""); break; }
+                    if ("error".equals(stj)) throw new Exception("jsc JS err: " + oj.optString("value", ""));
+                } catch (org.json.JSONException ignored) {}
+            }
+            Thread.sleep(300L);
+        }
+        if (val == null || val.isEmpty()) throw new Exception("jsc wait timeout");
+        spDiag("jscOut " + (val == null ? "null" : val.substring(0, Math.min(600, val.length()))));
+        final JSONObject out = new JSONObject(val);
+        if ("error".equals(out.optString("type"))) throw new Exception("jsc top err: " + out.optString("error"));
+        final JSONArray rs = out.optJSONArray("responses");
+        if (rs == null || rs.length() == 0) throw new Exception("jsc \u65e0 responses: " + val.substring(0, Math.min(200, val.length())));
+        final JSONObject r0 = rs.optJSONObject(0);
+        if (r0 == null) throw new Exception("jsc r0 null");
+        if ("error".equals(r0.optString("type"))) throw new Exception("jsc err: " + r0.optString("error"));
+        // 6.7.95：EJS 输出的 data 就是「challenge -> 结果」的映射（之前多套了一层 results）
+        final JSONObject d0 = r0.optJSONObject("data");
+        final String got = d0 == null ? "" : d0.optString(challenge, "");
+        spDiag("jscSolve " + type + " inLen=" + challenge.length() + " outLen=" + got.length());
+        return got;
+    }
+
+    /** 6.7.93\uff1asignatureCipher -> \u771f URL\uff08sig \u89e3\u7b7e + n \u53d8\u6362\uff09\u3002 */
+    private static String ytResolveFormatUrl(JSONObject f) throws Exception {
+        final String cip = f.optString("signatureCipher", "");
+        if (cip.isEmpty()) return f.optString("url", "");
+        String u = "", sig0 = "", sp = "signature";
+        for (String kv : cip.split("&")) {
+            final int e = kv.indexOf('=');
+            if (e <= 0) continue;
+            final String k = kv.substring(0, e);
+            final String v = java.net.URLDecoder.decode(kv.substring(e + 1), "UTF-8");
+            if ("url".equals(k)) u = v;
+            else if ("s".equals(k)) sig0 = v;
+            else if ("sp".equals(k)) sp = v;
+        }
+        if (u.isEmpty()) return "";
+        if (!sig0.isEmpty()) {
+            final char[] fake = new char[sig0.length()];
+            for (int i = 0; i < sig0.length(); i++) fake[i] = (char) i;
+            final String spec = jscSolve("sig", new String(fake), 180000);
+            if (spec == null || spec.isEmpty()) return "";
+            final StringBuilder sg = new StringBuilder();
+            for (int i = 0; i < spec.length(); i++) {
+                final int idx = spec.charAt(i);
+                if (idx >= 0 && idx < sig0.length()) sg.append(sig0.charAt(idx));
+            }
+            u = u + "&" + sp + "=" + sg.toString();
+        }
+        final int ni = u.indexOf("&n=");
+        if (ni > 0) {
+            int ne = u.indexOf('&', ni + 3);
+            if (ne < 0) ne = u.length();
+            final String n0 = u.substring(ni + 3, ne);
+            final String n1 = jscSolve("n", n0, 180000);
+            if (n1 != null && !n1.isEmpty()) u = u.substring(0, ni + 3) + n1 + u.substring(ne);
+        }
+        return u;
+    }
+
     /** 6.5.65：没有 PO token 时 googlevideo 只给前 1MB，必须挑 contentLength<=1MB 的音频格式。 */
     private static String ytPickAudio(JSONArray af) {
         if (af == null) return "";
         String bestFit = "";
         long bestFitScore = -1;
         long bestFitClen = 0L;
+        JSONObject bestCip = null;   // 6.7.93：选中但只有 signatureCipher 的那个
         String smallest = "";
         long smallestLen = Long.MAX_VALUE;
         for (int i = 0; i < af.length(); i++) {
@@ -1706,8 +2015,8 @@ public final class Backend {
             if (f == null) continue;
             final String mime = f.optString("mimeType", "");
             if (mime.indexOf("audio") < 0) continue;
-            final String u = f.optString("url", "");
-            if (u.isEmpty()) continue;
+            String u = f.optString("url", "");
+            if (u.isEmpty() && f.optString("signatureCipher", "").isEmpty()) continue;
             long clen = 0L;
             try { clen = Long.parseLong(f.optString("contentLength", "0")); } catch (Throwable ignored) {}
             final int br = f.optInt("bitrate", 0);
@@ -1715,11 +2024,20 @@ public final class Backend {
             // 直接按 音质/m4a 优先挑
             if (clen > 0 && (sLastYtPotUsed || clen <= 1000000L)) {
                 final long score = (mime.indexOf("audio/mp4") >= 0 ? 5000000L : 0L) + br;
-                if (score > bestFitScore) { bestFitScore = score; bestFit = u; bestFitClen = clen; }
+                if (score > bestFitScore) {
+                    bestFitScore = score; bestFit = u; bestFitClen = clen;
+                    bestCip = u.isEmpty() ? f : null;
+                }
             }
             if (clen > 0 && clen < smallestLen) { smallestLen = clen; smallest = u; }
         }
         if (!bestFit.isEmpty()) { sLastYtClen = bestFitClen; return bestFit; }
+        if (bestCip != null) {
+            try {
+                final String ru = ytResolveFormatUrl(bestCip);
+                if (ru != null && !ru.isEmpty()) { sLastYtClen = bestFitClen; return ru; }
+            } catch (Throwable t) { spDiag("ytPickAudio resolve EX " + t); }
+        }
         sLastYtClen = (smallestLen == Long.MAX_VALUE ? 0L : smallestLen);
         return smallest;
     }
@@ -1730,6 +2048,43 @@ public final class Backend {
      *  带上 Google 登录 Cookie 后有机会直接出流。都不行就把各自的 reason 拼出来抛给 UI。 */
     private static boolean spIdMatches(String a, String b) { return a != null && a.equals(b); }
     private static String sTrackTitleCache = "";
+
+    /** 6.7.115：按 <1MB 分段拉完拼成整首（Range: bytes=0- 被 403 时的退路）。 */
+    private static byte[] ytHttpBytesChunked(String url, String uaEff) throws Exception {
+        final long kChunk = 900L * 1024L;
+        final java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+        long from = 0L;
+        for (int i = 0; i < 120; ++i) {
+            final java.net.HttpURLConnection c =
+                    (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(45000);
+            c.setRequestProperty("User-Agent", (uaEff == null || uaEff.isEmpty())
+                    ? "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip" : uaEff);
+            c.setRequestProperty("Range", "bytes=" + from + "-" + (from + kChunk - 1));
+            final int st = c.getResponseCode();
+            if (st != 206 && st != 200) {
+                c.disconnect();
+                throw new Exception("chunk HTTP " + st + " @" + from);
+            }
+            final java.io.InputStream in = c.getInputStream();
+            final byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) all.write(buf, 0, n);
+            in.close();
+            final String cr = c.getHeaderField("Content-Range");
+            c.disconnect();
+            long total = -1L;
+            if (cr != null && cr.indexOf('/') > 0) {
+                try { total = Long.parseLong(cr.substring(cr.indexOf('/') + 1).trim()); }
+                catch (Throwable ignored) {}
+            }
+            from += kChunk;
+            if (total > 0L && from >= total) break;
+            if (total <= 0L) break;
+        }
+        return all.toByteArray();
+    }
 
     /** 6.7.48：恢复 6.7.41 原版单次整流下载（回滚 6.7.47 分段下载，>1MB 偏移会被 403）。 */
 private static byte[] ytHttpBytes(String url) throws Exception {
@@ -1746,6 +2101,22 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 // 6.5.85：Connection reset / unexpected end of stream 也算抖动，重试
                 last = u;
                 try { Thread.sleep(400L + attempt * 500L); } catch (Throwable ignored) {}
+            } catch (Exception e) {
+                final String msg = String.valueOf(e.getMessage());
+                // 6.7.115：实测带 pot 的直链 Range: bytes=0- 会 403，但偏移分段能 206。
+                // 所以 403 时改为按 <1MB 分段拉完再拼。
+                if (msg.contains("403")) {
+                    try {
+                        final byte[] cb = ytHttpBytesChunked(url, sLastYtUa);
+                        if (cb != null && cb.length > 512) {
+                            spDiag("ytDL chunked OK len=" + cb.length);
+                            return cb;
+                        }
+                    } catch (Throwable t2) {
+                        spDiag("ytDL chunked ERR " + t2);
+                    }
+                }
+                last = e;
             }
         }
         throw (last == null ? new Exception("DNS 失败") : last);
@@ -1760,11 +2131,18 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         boolean fullEff = full;
         String uaEff = sLastYtUa;
         final String meta = sYtUrlMeta.get(url);
+        long expClen = -1L;
         if (meta != null) {
             final int sep = meta.indexOf('|');
             if (sep > 0) {
                 fullEff = "1".equals(meta.substring(0, sep));
-                uaEff = meta.substring(sep + 1);
+                final int sep2 = meta.indexOf('|', sep + 1);
+                if (sep2 > sep) {
+                    uaEff = meta.substring(sep + 1, sep2);
+                    try { expClen = Long.parseLong(meta.substring(sep2 + 1).trim()); } catch (Throwable ignored) {}
+                } else {
+                    uaEff = meta.substring(sep + 1);
+                }
             }
         }
         c.setRequestProperty("User-Agent", (uaEff == null || uaEff.isEmpty())
@@ -1772,9 +2150,9 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         c.setRequestProperty("Range", fullEff ? "bytes=0-" : "bytes=0-1048575");
         int st = c.getResponseCode();
         if (st == 403 || st == 410) {
-            // token 可能失效：清掉缓存，下次 ytStream 会重新生成
-            sYtPotCache.clear();
-            sYtPotTime.clear();
+            // 6.7.60：token/visitor 绑定可能失效：连同 sYtPotVd 与磁盘 pot_cache 一起清掉，下次重新铸 token
+            spDiag("ytDL HTTP " + st + " range=" + (fullEff ? "full" : "1M") + " -> clear pot cache");
+            clearYtSessionCache();
         }
         InputStream in = st >= 400 ? c.getErrorStream() : c.getInputStream();
         if (in == null) { c.disconnect(); throw new Exception("HTTP " + st); }
@@ -1796,6 +2174,10 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         if (cr != null && cr.indexOf('/') > 0) {
             long total = -1;
             try { total = Long.parseLong(cr.substring(cr.indexOf('/') + 1).trim()); } catch (Throwable ignored) {}
+            if (expClen <= 0L && total > 0L) expClen = total;
+            if (expClen > 0L && fullEff && out.length < expClen * 95L / 100L) {
+                throw new Exception("音频不完整 " + out.length + "/" + expClen);
+            }
             if (total > 0 && total > out.length) {
                 throw new Exception("TOO_BIG " + out.length + "/" + total
                         + (fullEff ? "（带 PO token 仍被限流）" : "（无 PO token 只能下前 1MB）"));
@@ -1819,6 +2201,140 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         throw new Exception("第3次失败: " + last);
     }
 
+    /** 6.7.121：data/stream 缓存上限（超了按最旧删）+ 残留 .part 清理。 */
+    private static final long kStreamCacheMax = 300L * 1024L * 1024L;
+    private static void streamTrim() {
+        try {
+            final File dir = new File(sDataDir, "stream");
+            final File[] fs = dir.listFiles();
+            if (fs == null) return;
+            long total = 0L;
+            final ArrayList<File> olds = new ArrayList<File>();
+            final long now = System.currentTimeMillis();
+            for (int i = 0; i < fs.length; i++) {
+                final File f = fs[i];
+                final String n = f.getName();
+                if (n.endsWith(".part")) {
+                    if (now - f.lastModified() > 600000L) f.delete();   // 残留 10 分钟以上就删
+                    continue;
+                }
+                if (!n.endsWith(".m4a")) continue;
+                total += f.length();
+                olds.add(f);
+            }
+            if (total <= kStreamCacheMax) return;
+            java.util.Collections.sort(olds, new java.util.Comparator<File>() {
+                @Override public int compare(File a, File b) {
+                    final long x = a.lastModified(), y = b.lastModified();
+                    return x < y ? -1 : (x == y ? 0 : 1);
+                }
+            });
+            for (int i = 0; i < olds.size() && total > kStreamCacheMax; i++) {
+                final File f = olds.get(i);
+                final long len = f.length();
+                if (f.delete()) {
+                    total -= len;
+                    spDiag("streamTrim del " + f.getName() + " " + len);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** 6.7.121：数据源已经在写这首的 .m4a.part → 预缓存不重复下。 */
+    private static boolean ytPartExists(String key) {
+        try {
+            return new File(new File(sDataDir, "stream"), md5Hex(key) + ".m4a.part").isFile();
+        } catch (Throwable ignored) { return false; }
+    }
+
+    /** 6.7.125：缓存索引（把 key 写一行）。md5 文件名反推不回 key，所以下完时记一笔。 */
+    private static void cacheIndexAdd(String key) {
+        try {
+            if (key == null || key.isEmpty()) return;
+            final File dir = new File(sDataDir, "stream");
+            if (!dir.isDirectory()) dir.mkdirs();
+            final File f = new File(dir, "index.txt");
+            if (f.isFile()) {
+                final BufferedReader r = new BufferedReader(new FileReader(f));
+                String ln;
+                while ((ln = r.readLine()) != null) {
+                    if (ln.trim().equals(key)) { r.close(); return; }
+                }
+                r.close();
+            }
+            final java.io.FileWriter w = new java.io.FileWriter(f, true);
+            w.write(key + "\n");
+            w.close();
+        } catch (Throwable ignored) {}
+    }
+
+    /** 6.7.125：按 spId 查索引里有没有已下好的缓存（key = spv2_<spId>_<vid>）。 */
+    private static String spCachedKey(String spId) {
+        try {
+            final File f = new File(new File(sDataDir, "stream"), "index.txt");
+            if (!f.isFile()) return null;
+            final String pre = "spv2_" + spId + "_";
+            final BufferedReader r = new BufferedReader(new FileReader(f));
+            String ln;
+            while ((ln = r.readLine()) != null) {
+                ln = ln.trim();
+                if (ln.startsWith(pre) && ytLocalCached(ln) != null) { r.close(); return ln; }
+            }
+            r.close();
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /** 6.7.119：data/stream 里以前下载好的完整音频（6.7.117 及以前下的）。
+     *  有就直接放本地，不再去取流（取流现在经常撞人机校验）。 */
+    private static String ytLocalCached(String key) {
+        try {
+            if (key == null || key.isEmpty()) return null;
+            final File f = new File(new File(sDataDir, "stream"), md5Hex(key) + ".m4a");
+            if (f.isFile() && f.length() > 68000L) return f.getAbsolutePath();
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /** 6.7.119：取流撞人机校验时提示一次（30 秒内只提示一次）。 */
+    private static long sAuthHintAt = 0L;
+    private static void toastAuthHint(final int src) {
+        final long now = System.currentTimeMillis();
+        if (now - sAuthHintAt < 30000L) return;
+        sAuthHintAt = now;
+        final String msg = src == 5
+                ? "Spotify 的音频来自 YouTube（原生是 Widevine）：被 YouTube 人机校验拦下，到 账号管理 点「YouTube 人机校验」"
+                : "YouTube 人机校验拦了取流：到 账号管理 点「YouTube 人机校验」后再播";
+        sMain.post(new Runnable() {
+            @Override public void run() { toast(msg); }
+        });
+    }
+
+    /** 6.7.118：直链对应的 UA（取流时写进 sYtUrlMeta 的那条，避免并发覆盖）。 */
+    private static String ytUaForUrl(String url) {
+        try {
+            final String m = sYtUrlMeta.get(url);
+            if (m != null) {
+                final String[] p = m.split("\\|");
+                if (p.length >= 2 && p[1] != null && !p[1].isEmpty()) return p[1];
+            }
+        } catch (Throwable ignored) {}
+        return sLastYtUa == null ? "" : sLastYtUa;
+    }
+
+    /** 6.7.118：取流失败重试 3 次（沿用原下载路径的重试语义）。 */
+    private static String ytStreamRetry(String vid) throws Exception {
+        String last = "";
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try { return ytStream(vid); }
+            catch (Throwable t) {
+                last = String.valueOf(t);
+                try { Thread.sleep(700L); } catch (Throwable ignored) {}
+            }
+        }
+        throw new Exception("取流第3次失败: " + last);
+    }
+
     /** 6.5.61：googlevideo 直链 MediaPlayer 打不开（what=1/-2147483648），改为下载到本地再播。 */
     private static final java.util.Map<String, Object> sStreamDlLocks = new java.util.concurrent.ConcurrentHashMap<>();
     private static String ytDownloadStream(String url, String cacheKey) throws Exception {
@@ -1826,6 +2342,16 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         if (!dir.isDirectory()) dir.mkdirs();
         final String key = cacheKey == null ? url : cacheKey;
         final File f = new File(dir, md5Hex(key) + ".m4a");
+        long expLen = -1L;
+        final String mMeta = sYtUrlMeta.get(url);
+        if (mMeta != null) {
+            final int s1 = mMeta.lastIndexOf('|');
+            if (s1 > 0) { try { expLen = Long.parseLong(mMeta.substring(s1 + 1).trim()); } catch (Throwable ignored) {} }
+        }
+        if (f.isFile() && expLen > 0L && f.length() < expLen * 95L / 100L) {
+            spDiag("ytDL drop partial cache " + f.length() + " < " + expLen);
+            f.delete();
+        }
         if (f.isFile() && f.length() > 68000L) return f.getAbsolutePath();   // 快速路径：缓存已就绪
         Object lock = sStreamDlLocks.get(key);
         if (lock == null) {
@@ -1852,6 +2378,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             } finally {
                 try { if (tmp.exists()) tmp.delete(); } catch (Throwable ignored) {}
             }
+            cacheIndexAdd(key);
             return f.getAbsolutePath();
         }
     }
@@ -2163,7 +2690,11 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         final StringBuilder hs = new StringBuilder();
         hs.append("Content-Type: application/json\nX-YouTube-Client-Name: 67\nX-YouTube-Client-Version: 1.20250101.00.00\nUser-Agent: ").append(ua());
         final String ckh = ytCookieHeader();
-        if (!ckh.isEmpty()) hs.append("\nCookie: ").append(ckh);
+        if (!ckh.isEmpty()) {
+            hs.append("\nCookie: ").append(ckh);
+            final String auth = ytAuthH();
+            if (!auth.isEmpty()) hs.append("\n").append(auth);
+        }
         return new JSONObject(fastHttp("POST", "https://music.youtube.com/youtubei/v1/" + path, hs.toString(), body.toString()));
     }
 
@@ -2268,9 +2799,15 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             }
         });
         sSpMatchInFlight.put(key, fut);
-        fut.run();
+        Thread wt = new Thread(fut, "sp-yt-match");
+        wt.setDaemon(true);
+        wt.start();
         try {
-            return fut.get(45L, java.util.concurrent.TimeUnit.SECONDS);
+            return fut.get(40L, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException te) {
+            fut.cancel(true);
+            spDiag("spMatch TIMEOUT 40s spId=" + key);
+            throw new Exception("Spotify 匹配 YouTube 音源超时，请重试");
         } finally {
             sSpMatchInFlight.remove(key, fut);
         }
@@ -2346,7 +2883,12 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     + (best != null ? " best=" + best.t + "/" + best.a + " dur=" + best.durMs : ""));
             throw new Exception("YouTube 未找到与原版匹配的音源: " + t);
         }
-        final boolean artistOk = artistMatch(a, best.a) || (nativeA != null && !nativeA.isEmpty() && artistMatch(nativeA, best.a));
+        boolean artistOk = artistMatch(a, best.a) || (nativeA != null && !nativeA.isEmpty() && artistMatch(nativeA, best.a));
+        if (!artistOk && bestSc >= 175L && refDur > 0L && best.durMs > 0L
+                && Math.abs(best.durMs - refDur) <= 12000L && bestSc - verPenalty(t, best.t) >= 175L) {
+            spDiag("spMatch artist-relax t=" + t + " candA=" + best.a + " score=" + bestSc + " diffMs=" + Math.abs(best.durMs - refDur));
+            artistOk = true;
+        }
         if (!artistOk) {
             favLog("spMatch REJECT artist mismatch t=" + t + " a=" + a + " nativeA=" + nativeA + " cand=" + best.a);
             throw new Exception("YouTube 未找到歌手一致的音源（已拦截翻唱顶替）: " + t);
@@ -2374,11 +2916,6 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     private static String spStreamViaYouTube(String spId, String title, String artist) throws Exception {
         final SpYtMatch m = spPickYtMatch(spId, title, artist);
         return ytStream(m.vid);
-    }
-
-    /** 6.5.54：YT 直链播放时带的 UA（与取流时 ANDROID 客户端一致）。 */
-    private static String ytPlayH() {
-        return "User-Agent: com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip";
     }
 
     /** 6.5.74：用与下载相同的 UA 探一个 Range，只回 HTTP 码。 */
@@ -2432,8 +2969,16 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     private static WebView sBgWeb;
     private static boolean sBgJsLoaded = false;
     private static String sYtVisitor = "";
-    private static final java.util.HashMap<String, String> sYtPotCache = new java.util.HashMap<>();
-    private static final java.util.HashMap<String, Long> sYtPotTime = new java.util.HashMap<>();
+    /** 6.7.114：ytcfg 里的 DELEGATED_SESSION_ID / SESSION_INDEX（yt-dlp 会当头发）。 */
+    private static String sYtPageId = "";
+    private static int sYtSessionIdx = 0;
+    private static int sYtSts = 0;   // 6.7.90：player 请求的 signatureTimestamp
+    private static String sYtLastVid = "";
+    private static String sYtPlayerJsUrl = "";   // 6.7.93：PLAYER_JS_URL
+    private static String sYtPlayerJs = "";
+    private static String sJscCore = "", sJscLib = "";
+    private static final java.util.Map<String, String> sYtPotCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<String, Long> sYtPotTime = new java.util.concurrent.ConcurrentHashMap<>();
     /** 6.5.80：visitorData 绑定的 player 请求 token（进 serviceIntegrityDimensions）。 */
     private static String sYtPotVd = "";
     private static long sYtPotVdTime = 0L;
@@ -2578,6 +3123,20 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         return sb.toString();
     }
 
+    private static void clearYtSessionCache() {
+        sYtVisitor = "";
+        sYtPotVd = "";
+        sYtPotVdTime = 0L;
+        try { sYtPotCache.clear(); } catch (Throwable ignored) {}
+        try { sYtPotTime.clear(); } catch (Throwable ignored) {}
+        try {
+            if (sModRoot != null && !sModRoot.isEmpty()) {
+                final File pf = new File(sModRoot, "pot_cache.txt");
+                if (pf.isFile()) pf.delete();
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private static String ytVisitor() throws Exception {
         if (sYtVisitor != null && !sYtVisitor.isEmpty()) return sYtVisitor;
         try { ytSearch("music"); } catch (Throwable ignored) {}
@@ -2698,6 +3257,29 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         if (!ck.isEmpty()) hd.append("\nCookie: ").append(ck);
         if (!vd.isEmpty()) hd.append("\nX-Goog-Visitor-Id: ").append(vd);
         final String html = http("GET", "https://www.youtube.com/watch?v=" + videoId + "&app=desktop", hd.toString(), null);
+        // 6.7.90：yt-dlp 的 player 请求带 playbackContext.contentPlaybackContext.signatureTimestamp（sts），
+        // 从 watch 页 ytcfg 的 STS 字段拿。以前我们从没发过，可能就是
+        // 「The page needs to be reloaded.」的原因。
+        try {
+            final int si = html.indexOf("\"STS\":");
+            if (si > 0) {
+                int pp = si + 6;
+                int ee = pp;
+                while (ee < html.length() && html.charAt(ee) >= '0' && html.charAt(ee) <= '9') ee++;
+                if (ee > pp) sYtSts = Integer.parseInt(html.substring(pp, ee));
+            }
+        } catch (Throwable ignored) {}
+        try {
+            final int pj = html.indexOf("\"PLAYER_JS_URL\":\"");
+            if (pj > 0) {
+                final int q1 = pj + 17;
+                final int q2 = html.indexOf('"', q1);
+                if (q2 > q1) {
+                    String js0 = html.substring(q1, q2).replace("\\/", "/");
+                    if (js0.length() > 3) sYtPlayerJsUrl = js0;
+                }
+            }
+        } catch (Throwable ignored) {}
         String evId = "";
         int evi = html.indexOf("EVENT_ID");
         if (evi >= 0) {
@@ -2822,29 +3404,515 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP);
     }
 
+    /** 6.7.80：从 html 里抠出一个对象的 JSON（键名后面第一个 { 开始的平衡花括号）。 */
+    private static String ytJsonAfter(String html, String key) {
+        try {
+            final int i = html.indexOf(key);
+            if (i < 0) return "";
+            final int ob = html.indexOf('{', i);
+            if (ob < 0) return "";
+            int depth = 0, end = -1;
+            boolean inStr = false; char q = 0;
+            for (int k = ob; k < html.length(); k++) {
+                final char c = html.charAt(k);
+                if (inStr) {
+                    if (c == '\\') k++;
+                    else if (c == q) inStr = false;
+                    continue;
+                }
+                if (c == '"' || c == '\'') { inStr = true; q = c; continue; }
+                if (c == '{') depth++;
+                else if (c == '}') { depth--; if (depth == 0) { end = k; break; } }
+            }
+            if (end > ob) return html.substring(ob, end + 1);
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    /** 6.7.80：兑底——带着登录态直接刷 watch 页，读 ytInitialPlayerResponse（跟浏览器播放同一套上下文）。 */
+    // ===== 6.7.122：WebView 发 youtubei/v1/player（真浏览器环境 + Google 登录 cookie，绕 bot 校验） =====
+    private static WebView sYtWeb;
+    private static volatile boolean sYtWebReady = false;
+    private static YtWebHook sYtWebHook;
+
+    private static final class YtWebHook {
+        volatile String out = "";
+        @android.webkit.JavascriptInterface
+        public void done(String v) { out = v == null ? "" : v; }
+    }
+
+    private static void ensureYtWeb() {
+        if (sYtWeb != null) return;
+        sMain.post(new Runnable() { @Override public void run() {
+            try {
+                if (sYtWeb != null) return;
+                final WebView w = new WebView(sActivity);
+                final WebSettings ws = w.getSettings();
+                ws.setJavaScriptEnabled(true);
+                ws.setDomStorageEnabled(true);
+                ws.setUserAgentString(cleanWebLoginUa());
+                sYtWebHook = new YtWebHook();
+                w.addJavascriptInterface(sYtWebHook, "ytHook");
+                w.setWebViewClient(new WebViewClient() {
+                    @Override public void onPageFinished(WebView v, String url) { sYtWebReady = true; }
+                });
+                sYtWeb = w;
+                w.loadUrl("https://www.youtube.com/");
+            } catch (Throwable t) { spDiag("ytWeb init EX " + t); }
+        }});
+    }
+
+    /** 6.7.122：用 WebView 里 fetch 拿 player 响应（只要 playabilityStatus + audio 格式四项）。 */
+    private static String ytPlayerViaWeb(final String vid, final String potTok) throws Exception {
+        ensureYtWeb();
+        for (int i = 0; i < 80 && !sYtWebReady; i++) Thread.sleep(250L);
+        final YtWebHook hook = sYtWebHook;
+        if (sYtWeb == null || hook == null) { spDiag("ytWeb null"); return ""; }
+        hook.out = "";
+        final int sts = sYtSts > 0 ? sYtSts : 20802001;
+        final String js =
+            "(function(){try{"
+            + "fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false',{method:'POST',credentials:'include',"
+            + "headers:{'Content-Type':'application/json'},"
+            + "body:JSON.stringify({context:{client:{clientName:'WEB',clientVersion:'2.20260708.00.00',hl:'zh-CN',gl:'US'}},"
+            + "videoId:'" + vid + "',contentCheckOk:true,racyCheckOk:true,"
+            + "playbackContext:{contentPlaybackContext:{signatureTimestamp:" + sts + "}}})})"
+            + ".then(function(r){return r.text();}).then(function(t){"
+            + "var j=JSON.parse(t);var ps=j.playabilityStatus||{};"
+            + "var af=((j.streamingData||{}).adaptiveFormats)||[];var o=[];"
+            + "for(var i=0;i<af.length;i++){var f=af[i];o.push({mimeType:f.mimeType||'',url:f.url||'',signatureCipher:f.signatureCipher||'',contentLength:f.contentLength||'0',bitrate:f.bitrate||0});}"
+            + "window.ytHook.done(JSON.stringify({st:ps.status||'',rs:ps.reason||'',af:o}));"
+            + "}).catch(function(e){window.ytHook.done(JSON.stringify({st:'ERR',rs:String(e),af:[]}));});"
+            + "}catch(e){window.ytHook.done(JSON.stringify({st:'ERR',rs:String(e),af:[]}));}})()";
+        final java.util.concurrent.CountDownLatch sent = new java.util.concurrent.CountDownLatch(1);
+        sMain.post(new Runnable() { @Override public void run() {
+            try { sYtWeb.evaluateJavascript(js, null); } catch (Throwable ignored) {}
+            sent.countDown();
+        }});
+        sent.await(3, java.util.concurrent.TimeUnit.SECONDS);
+        for (int i = 0; i < 120 && (hook.out == null || hook.out.isEmpty()); i++) Thread.sleep(200L);
+        final String raw = hook.out == null ? "" : hook.out;
+        if (raw.isEmpty()) { spDiag("ytWeb timeout"); return ""; }
+        final JSONObject o = new JSONObject(raw);
+        final String st = o.optString("st", "");
+        if (!"OK".equals(st)) { spDiag("ytWeb status=" + st + " rs=" + o.optString("rs", "")); return ""; }
+        final JSONArray af = o.optJSONArray("af");
+        final String u0 = ytPickAudio(af);
+        if (u0 == null || u0.isEmpty()) { spDiag("ytWeb noaudio"); return ""; }
+        String u = u0;
+        if (potTok != null && !potTok.isEmpty()) {
+            try { u = u + "&pot=" + java.net.URLEncoder.encode(potTok, "UTF-8"); } catch (Throwable ignored) {}
+        }
+        final String ua2 = cleanWebLoginUa();
+        final boolean qok = ytUrlQuickOk(u, ua2);
+        final boolean fok = ytUrlFullOk(u, ua2);
+        spDiag("ytWeb url quick=" + qok + " full=" + fok + " clen=" + sLastYtClen + " len=" + u.length());
+        if (!qok || !fok) return "";
+        sLastYtClient = "WEBVIEW";
+        sLastYtUa = ua2;
+        sLastYtPotUsed = potTok != null && !potTok.isEmpty();
+        if (sYtUrlMeta.size() > 128) sYtUrlMeta.clear();
+        sYtUrlMeta.put(u, (fok ? "1" : "0") + "|" + ua2 + "|" + sLastYtClen);
+        return u;
+    }
+
+    private static String ytWatchFallback(String id, String potTok) {
+        final String ck = ytCookieHeader();
+        if (ck == null || ck.isEmpty()) return "";
+        final String[][] pages = {
+                {"https://www.youtube.com/watch?v=" + id + "&has_verified=1&bpctr=9999999999", "https://www.youtube.com"},
+                {"https://music.youtube.com/watch?v=" + id, "https://music.youtube.com"},
+        };
+        for (int pi = 0; pi < pages.length; pi++) {
+            try {
+                final String base = pages[pi][1];
+                final String auth = ytAuthHFor(base);
+                final String hs = "User-Agent: " + ua()
+                        + "\nAccept-Language: en-US,en;q=0.9"
+                        + "\nCookie: " + ck
+                        + (!auth.isEmpty() ? "\n" + auth : "");
+                final String html = http("GET", pages[pi][0], hs, null);
+                final String pr = ytJsonAfter(html, "ytInitialPlayerResponse");
+                if (pr == null || pr.isEmpty()) { spDiag("ytWatch noPlayerResponse " + base + " htmlLen=" + (html == null ? 0 : html.length())); continue; }
+                final JSONObject j = new JSONObject(pr);
+                final JSONObject ps = j.optJSONObject("playabilityStatus");
+                final String st = ps == null ? "" : ps.optString("status", "");
+                if (!"OK".equals(st)) {
+                    spDiag("ytWatch " + base + " status=" + st + " " + (ps == null ? "" : ps.optString("reason", "")));
+                    continue;
+                }
+                final JSONObject sd = j.optJSONObject("streamingData");
+                String url = ytPickAudio(sd == null ? null : sd.optJSONArray("adaptiveFormats"));
+                if (url.isEmpty()) { spDiag("ytWatch noAudio " + base); continue; }
+                if (potTok != null && !potTok.isEmpty()) {
+                    try { url = url + "&pot=" + java.net.URLEncoder.encode(potTok, "UTF-8"); } catch (Throwable ignored) {}
+                }
+                sLastYtClient = "WATCHPAGE";
+                sLastYtUa = ua();
+                final boolean fullOk = potTok != null && !potTok.isEmpty();
+                if (sYtUrlMeta.size() > 128) sYtUrlMeta.clear();
+                sYtUrlMeta.put(url, (fullOk ? "1" : "0") + "|" + sLastYtUa + "|" + sLastYtClen);
+                spDiag("ytWatch OK base=" + base + " urlLen=" + url.length() + " pot=" + (potTok == null ? 0 : potTok.length()));
+                return url;
+            } catch (Throwable t) { spDiag("ytWatch EX " + t); }
+        }
+        return "";
+    }
+
+    /** 6.7.101：自动点播自检——先播 YouTube Music 队列首，再加一条 Spotify 曲子播，每 5s 写一行播放态。 */
+    private static void selfTestPlay() {
+        try { Thread.sleep(110000L); } catch (Throwable ignored) {}
+        try {
+            spDiag("自检播放 start T=" + T.size() + " P=" + P.size() + " src=" + sQueueSource);
+            if (!T.isEmpty() && !P.isEmpty()) {
+                sSource = 6;
+                sQueueSource = 6;
+                playSourceTrack(sQueueSource, 0, P.get(0));
+                for (int k = 0; k < 8; k++) {
+                    Thread.sleep(5000L);
+                    spDiag("自检播放 yt playing=" + sPlaying + " prepared=" + sPrepared
+                            + " pos=" + sPos + " dur=" + sDur + " title=" + sNowTitle);
+                }
+            } else {
+                spDiag("自检播放 队列为空");
+            }
+        } catch (Throwable t) { spDiag("自检播放 yt EX " + t); }
+        try {
+            final String sid = "2phWHcXoNjCxtlSCAPJs7n";
+            T.add("有一位懂我"); A.add(""); B.add(""); P.add(sid);
+            final int idx = T.size() - 1;
+            playSourceTrack(5, idx, sid);
+            for (int k = 0; k < 10; k++) {
+                Thread.sleep(5000L);
+                spDiag("自检播放 sp playing=" + sPlaying + " prepared=" + sPrepared
+                        + " pos=" + sPos + " dur=" + sDur + " title=" + sNowTitle);
+            }
+        } catch (Throwable t) { spDiag("自检播放 sp EX " + t); }
+        try { Thread.sleep(20000L); } catch (Throwable ignored) {}
+        spDiag("自检播放 done");
+    }
+
+    /** 6.7.81：开局自检——探一下音乐视频的 player 请求。
+     *  6.7.83：改成 A/B/C/D 四种头部组合（无 / 只 cookie / 只 auth / 两者）——
+     *  6.7.82 实测带 cookie+auth 全部 HTTP 400 INVALID_ARGUMENT，必须找出是哪一项。 */
+    private static void ytProbeAsync() {
+        new Thread(new Runnable() { @Override public void run() {
+            try {
+                final String ck = ytCookieHeader();
+                final String auth = ytAuthHFor("https://www.youtube.com");
+                spDiag("ytProbe ckLen=" + (ck == null ? -1 : ck.length()) + " ckSemi=" + (ck == null ? 0 : ck.split(";").length)
+                        + " authLen=" + (auth == null ? 0 : auth.length()));
+                if (ck == null || ck.isEmpty()) { spDiag("ytProbe ck=0 \u672a\u767b\u5f55\uff0c\u4ecd\u505a\u57fa\u7ebf\u63a2\u6d4b"); }
+                final String vd = ytVisitor();
+                final String[][] cl = {
+                    {"TVHTML5", "5.20260707", "7", "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"},
+                    {"TVHTML5", "5.20260707", "7", "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1"},
+                    {"VISIONOS", "1.02", "101", "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"},
+                    {"ANDROID_MUSIC", "7.03.51", "21", "com.google.android.apps.youtube.music/7.03.51 (Linux; U; Android 13; en_US; Pixel 7) gzip"},
+                };
+                final String vid = "svrIaiM-5Y0";
+                for (int i = 0; i < cl.length; i++) {
+                    for (int v = 0; v < 4; v++) {
+                        final boolean useCk = (v == 1 || v == 3);
+                        final boolean useAuth = (v == 2 || v == 3);
+                        if (useCk && (ck == null || ck.isEmpty())) continue;
+                        if (useAuth && (auth == null || auth.isEmpty())) continue;
+                        try {
+                            final JSONObject body = new JSONObject();
+                            body.put("videoId", vid);
+                            final JSONObject ctx = new JSONObject();
+                            final JSONObject client = new JSONObject();
+                            client.put("clientName", cl[i][0]);
+                            client.put("clientVersion", cl[i][1]);
+                            client.put("hl", "en");
+                            client.put("gl", "US");
+                            if ("ANDROID_VR".equals(cl[i][0])) {
+                                client.put("androidSdkVersion", 32);
+                                client.put("deviceMake", "Oculus");
+                                client.put("deviceModel", "Quest 3");
+                                client.put("osName", "Android");
+                                client.put("osVersion", "12");
+                            } else if ("ANDROID_MUSIC".equals(cl[i][0])) {
+                                client.put("androidSdkVersion", 32);
+                                client.put("deviceMake", "Google");
+                                client.put("deviceModel", "Pixel 7");
+                                client.put("osName", "Android");
+                                client.put("osVersion", "13");
+                            }
+                            if (vd != null && !vd.isEmpty()) client.put("visitorData", vd);
+                            ctx.put("client", client);
+                            body.put("context", ctx);
+                            body.put("contentCheckOk", true);
+                            body.put("racyCheckOk", true);
+                            String hs = "Content-Type: application/json"
+                                    + "\nX-YouTube-Client-Name: " + cl[i][2]
+                                    + "\nX-YouTube-Client-Version: " + cl[i][1]
+                                    + "\nUser-Agent: " + cl[i][3]
+                                    + (useAuth ? ("\n" + auth) : "")
+                                    + (useCk ? ("\nCookie: " + ck) : "")
+                                    + ((vd != null && !vd.isEmpty()) ? "\nX-Goog-Visitor-Id: " + vd : "");
+                            final JSONObject j = new JSONObject(http("POST",
+                                    "https://www.youtube.com/youtubei/v1/player?prettyPrint=false", hs, body.toString()));
+                            final JSONObject ps = j.optJSONObject("playabilityStatus");
+                            final JSONObject sd = j.optJSONObject("streamingData");
+                            final JSONArray af = sd == null ? null : sd.optJSONArray("adaptiveFormats");
+                            spDiag("ytProbe " + cl[i][0] + " v=" + v
+                                    + " (ck=" + (useCk ? 1 : 0) + " auth=" + (useAuth ? 1 : 0) + ")"
+                                    + " status=" + (ps == null ? "none" : ps.optString("status"))
+                                    + " reason=" + (ps == null ? "" : ps.optString("reason", ""))
+                                    + " fmts=" + (af == null ? 0 : af.length()));
+                        } catch (Throwable t2) {
+                            spDiag("ytProbe " + cl[i][0] + " v=" + v + " (ck=" + (useCk ? 1 : 0)
+                                    + " auth=" + (useAuth ? 1 : 0) + ") EX " + String.valueOf(t2).replace('\n', ' ').substring(0, Math.min(160, String.valueOf(t2).length())));
+                        }
+                        try { Thread.sleep(600L); } catch (Throwable ignored) {}
+                    }
+                }
+                // 6.7.85：确认这个 cookie 到底算不算登录态
+                try {
+                    final JSONObject am = ytCall("account/account_menu", new JSONObject());
+                    final String as2 = am == null ? "" : am.toString();
+                    spDiag("ytProbe acct len=" + as2.length() + " hasAccount=" + (as2.indexOf("accountName") >= 0 ? 1 : 0)
+                            + " hasSignIn=" + (as2.indexOf("signInEndpoint") >= 0 ? 1 : 0)
+                            + " topKeys=" + (am.names() == null ? "none" : am.names().toString()));
+                } catch (Throwable t) { spDiag("ytProbe acct EX " + t); }
+                // 6.7.87：先把我们自己的 poToken 生成一个，再带进 WEB 请求里试它算不算数
+                String wPot = "";
+                try { wPot = ytPoToken(vid); } catch (Throwable tp) { spDiag("ytProbe pot EX " + tp); }
+                if (sYtSts <= 0) {
+                    try {
+                        final String h0 = http("GET", "https://www.youtube.com/watch?v=" + vid + "&app=desktop",
+                                "User-Agent: " + ua() + "\nAccept: text/html"
+                                        + ((ck != null && !ck.isEmpty()) ? ("\nCookie: " + ck) : ""), null);
+                        final int si0 = h0.indexOf("\"STS\":");
+                        if (si0 > 0) {
+                            int p0 = si0 + 6, e0 = p0;
+                            while (e0 < h0.length() && h0.charAt(e0) >= '0' && h0.charAt(e0) <= '9') e0++;
+                            if (e0 > p0) sYtSts = Integer.parseInt(h0.substring(p0, e0));
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                spDiag("ytProbe sts=" + sYtSts);
+                spDiag("ytProbe pot len=" + (wPot == null ? -1 : wPot.length())
+                        + " potVd=" + (sYtPotVd == null ? -1 : sYtPotVd.length()));
+                                // 6.7.86：cookie 确认有效后，改测真正会用 cookie 的 WEB / WEB_REMIX 客户端
+                try {
+                    final String[][] wcl = {
+                        {"WEB", "2.20240726.01.00", "1", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", "https://www.youtube.com"},
+                        {"WEB_REMIX", "1.20260707.12.00", "67", ua(), "https://music.youtube.com"},
+                    };
+                    for (int wi = 0; wi < wcl.length; wi++) {
+                        for (int wv = 0; wv < 3; wv++) {
+                            final boolean useCk = (wv == 1 || wv == 2);
+                            final boolean useAuth = (wv == 2);
+                            try {
+                                final String wbase = wcl[wi][4];
+                                final JSONObject body = new JSONObject();
+                                body.put("videoId", vid);
+                                final JSONObject ctx = new JSONObject();
+                                final JSONObject client = new JSONObject();
+                                client.put("clientName", wcl[wi][0]);
+                                client.put("clientVersion", wcl[wi][1]);
+                                client.put("hl", "en");
+                                client.put("gl", "US");
+                                // 6.7.88：PO token 绑定 visitorData，带上 pot 时请求也必须带同一个 vd
+                                if (useAuth && vd != null && !vd.isEmpty()) {
+                                    client.put("visitorData", vd);
+                                }
+                                ctx.put("client", client);
+                                body.put("context", ctx);
+                                body.put("contentCheckOk", true);
+                                body.put("racyCheckOk", true);
+                                // 6.7.90：playbackContext + signatureTimestamp（yt-dlp 同款）
+                                try {
+                                    final JSONObject pc = new JSONObject();
+                                    final JSONObject cpc = new JSONObject();
+                                    cpc.put("html5Preference", "HTML5_PREF_WANTS");
+                                    if (sYtSts > 0) cpc.put("signatureTimestamp", sYtSts);
+                                    pc.put("contentPlaybackContext", cpc);
+                                    body.put("playbackContext", pc);
+                                } catch (Throwable ignored) {}
+                                if (useAuth && wPot != null && !wPot.isEmpty()) {
+                                    final JSONObject sid2 = new JSONObject();
+                                    final boolean useVd = (sYtPotVd != null && !sYtPotVd.isEmpty());
+                                    sid2.put("poToken", useVd ? sYtPotVd : wPot);
+                                    spDiag("ytProbe " + wcl[wi][0] + " wv=" + wv + " postToken useVd=" + (useVd ? 1 : 0) + " len=" + (useVd ? sYtPotVd.length() : wPot.length()) + " vdLen=" + (vd == null ? 0 : vd.length()));
+                                    body.put("serviceIntegrityDimensions", sid2);
+                                }
+                                final String wauth = useAuth ? ytAuthHFor(wbase) : "";
+                                String whs = "Content-Type: application/json"
+                                        + "\nX-YouTube-Client-Name: " + wcl[wi][2]
+                                        + "\nX-YouTube-Client-Version: " + wcl[wi][1]
+                                        + "\nUser-Agent: " + wcl[wi][3]
+                                        + (!wauth.isEmpty() ? "\n" + wauth : "")
+                                        + (useCk ? ("\nCookie: " + ck) : "")
+                                        + ((useAuth && vd != null && !vd.isEmpty()) ? ("\nX-Goog-Visitor-Id: " + vd) : "")
+                                        + ("\nOrigin: " + wbase)
+                                        + ("\nReferer: " + wbase + "/");
+                                final JSONObject j = new JSONObject(http("POST",
+                                        wbase + "/youtubei/v1/player?prettyPrint=false", whs, body.toString()));
+                                final JSONObject ps = j.optJSONObject("playabilityStatus");
+                                final JSONObject sd = j.optJSONObject("streamingData");
+                                final JSONArray af = sd == null ? null : sd.optJSONArray("adaptiveFormats");
+                                spDiag("ytProbe " + wcl[wi][0] + " wv=" + wv
+                                        + " (ck=" + (useCk ? 1 : 0) + " auth=" + (useAuth ? 1 : 0) + " pot=" + ((useAuth && wPot != null && !wPot.isEmpty()) ? 1 : 0) + ")"
+                                        + " status=" + (ps == null ? "none" : ps.optString("status"))
+                                        + " reason=" + (ps == null ? "" : ps.optString("reason", ""))
+                                        + " fmts=" + (af == null ? 0 : af.length()));
+                            } catch (Throwable t3) {
+                                spDiag("ytProbe " + wcl[wi][0] + " wv=" + wv + " EX "
+                                        + String.valueOf(t3).replace('\n', ' ').substring(0, Math.min(120, String.valueOf(t3).length())));
+                            }
+                            try { Thread.sleep(600L); } catch (Throwable ignored) {}
+                        }
+                    }
+                } catch (Throwable t) { spDiag("ytProbe web EX " + t); }
+                // 6.7.91：端到端：ytStream 取流 + 下载完整音频
+                try {
+                    spDiag("ytProbe ytStream start");
+                    final String u3 = ytStream(vid);
+                    spDiag("ytProbe ytStream OK urlLen=" + (u3 == null ? -1 : u3.length()) + " client=" + sLastYtClient);
+                    try {
+                        final byte[] bb = ytHttpBytes(u3);
+                        spDiag("ytProbe ytHttpBytes OK len=" + (bb == null ? -1 : bb.length) + " potUsed=" + sLastYtPotUsed);
+                    } catch (Throwable t4) { spDiag("ytProbe ytHttpBytes EX " + t4); }
+                } catch (Throwable t) { spDiag("ytProbe ytStream EX " + t); }
+            } catch (Throwable t) { spDiag("ytProbe EX " + t); }
+        }}).start();
+    }
+
+    /** 6.7.91：取 watch 页 ytcfg 的 STS（player 请求的 signatureTimestamp，少了就 UNPLAYABLE）。 */
+    /** 6.7.114：从 ytcfg 字符串里取字符串/数字字段。 */
+    private static String jsonStrField(String h, String key) {
+        try {
+            final int k = h.indexOf(key);
+            if (k < 0) return "";
+            final int c = h.indexOf(':', k + key.length());
+            if (c < 0) return "";
+            final int q1 = h.indexOf('"', c + 1);
+            if (q1 < 0) return "";
+            final int q2 = h.indexOf('"', q1 + 1);
+            return q2 > q1 ? h.substring(q1 + 1, q2) : "";
+        } catch (Throwable ignored) { return ""; }
+    }
+    private static int jsonIntField(String h, String key) {
+        try {
+            final int k = h.indexOf(key);
+            if (k < 0) return -1;
+            int p0 = h.indexOf(':', k + key.length());
+            if (p0 < 0) return -1;
+            p0++;
+            while (p0 < h.length() && (h.charAt(p0) == ' ' || h.charAt(p0) == '"')) p0++;
+            int e0 = p0;
+            while (e0 < h.length() && h.charAt(e0) >= '0' && h.charAt(e0) <= '9') e0++;
+            if (e0 <= p0) return -1;
+            return Integer.parseInt(h.substring(p0, e0));
+        } catch (Throwable ignored) { return -1; }
+    }
+
+    private static void ytFetchSts(String vid) {
+        try {
+            final String ck = ytCookieHeader();
+            final String h = http("GET", "https://www.youtube.com/watch?v=" + vid + "&app=desktop",
+                    "User-Agent: " + ua() + "\nAccept: text/html"
+                            + ((ck != null && !ck.isEmpty()) ? ("\nCookie: " + ck) : ""), null);
+            final int si = h.indexOf("\"STS\":");
+            if (si > 0) {
+                int p0 = si + 6, e0 = p0;
+                while (e0 < h.length() && h.charAt(e0) >= '0' && h.charAt(e0) <= '9') e0++;
+                if (e0 > p0) {
+                    sYtSts = Integer.parseInt(h.substring(p0, e0));
+                    spDiag("ytFetchSts vid=" + vid + " sts=" + sYtSts);
+                }
+            }
+            // 6.7.114：ytcfg 里带着的会话信息（yt-dlp 当头发）
+            try {
+                final String dsi = jsonStrField(h, "\"DELEGATED_SESSION_ID\"");
+                if (!dsi.isEmpty()) sYtPageId = dsi;
+                final int sxi = jsonIntField(h, "\"SESSION_INDEX\"");
+                if (sxi >= 0) sYtSessionIdx = sxi;
+                if (!dsi.isEmpty() || sxi >= 0) {
+                    spDiag("ytcfg pageId=" + (dsi.isEmpty() ? 0 : 1) + " sidx=" + sxi);
+                }
+            } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean ytUrlQuickOk(String u, String ua0) {
+        try {
+            final java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
+            c.setRequestMethod("GET");
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(12000);
+            c.setRequestProperty("User-Agent", (ua0 == null || ua0.isEmpty()) ? ua() : ua0);
+            c.setRequestProperty("Range", "bytes=0-1023");
+            final int st = c.getResponseCode();
+            c.disconnect();
+            return st == 206 || st == 200;
+        } catch (Throwable t) { return false; }
+    }
+
+    /** 6.7.106：直链能不能下 1MB 之外。
+     *  同机实测：无 PO token 的直链（包括 IOS）只能下前 1MB，
+     *  bytes=1048576- 一定 403；带 pot 的能 206。用它代替“看能否拿 1KB”的粗测。 */
+    private static boolean ytUrlFullOk(String u, String ua0) {
+        try {
+            final java.net.HttpURLConnection c =
+                    (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
+            c.setRequestMethod("GET");
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(12000);
+            c.setRequestProperty("User-Agent", (ua0 == null || ua0.isEmpty()) ? ua() : ua0);
+            c.setRequestProperty("Range", "bytes=1048576-1049599");
+            final int st = c.getResponseCode();
+            c.disconnect();
+            return st == 206 || st == 200;
+        } catch (Throwable t) { return false; }
+    }
+
     private static String ytStream(String id) throws Exception {
         // 6.5.86：VISIONOS 不需要 PO token（Node 实测全量 206）。pot 改成懒加载：
         // 只有轮到其它 client 时才去生成，省掉每次播放都走 watch 页 + BotGuard 的十几秒。
         String potTok = "";
         boolean potTried = false;
         try { if (sYtVisitor == null || sYtVisitor.isEmpty()) ytVisitor(); } catch (Throwable ignored) {}
+        sYtLastVid = id;
+        try { if (sYtSts <= 0) ytFetchSts(id); } catch (Throwable ignored) {}   // 6.7.91：sts没有就拿不到流
         // 6.5.86：yt-dlp 2026.12 的默认客户端是 tv_samsung + visionos。
         // 实测（Node 实验）：VISIONOS + visitorData 的 player 请求直接 OK，音频全量下载 206，
         // 完全不用 PO token；而 ANDROID/WEB_REMIX 走 pot 都还是 403。
-        final String[][] clients = {
-                {"VISIONOS", "1.02", "101", "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"},
-                {"TVHTML5", "7.20260707.07.00", "7", "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)"},
-                {"WEB_REMIX", "1.20260707.12.00", "67", ua()},
-                {"ANDROID", "20.10.38", "3", "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"},
-                {"IOS", "20.10.4", "5", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 17_4 like Mac OS X;)"},
-                {"ANDROID", "20.10.38", "3", "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"},
-                {"IOS", "20.10.4", "5", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 17_4 like Mac OS X;)"},
-        };
+        // 6.7.112：客户端表照 yt-dlp（master）的默认集合（_DEFAULT_CLIENTS / _DEFAULT_AUTHED_CLIENTS）：
+        //   未登录：tv_samsung → visionos
+        //   已登录：tv_downgraded → web（音乐页面再加 web_music）
+        // 其余（ios / android / android_vr / web_remix）留作后备，同改时把 ios 升到 21.26.4。
+        final boolean ytAuthed = !(ytCookieHeader() == null || ytCookieHeader().isEmpty());
+        final String[][] clients = ytAuthed
+                ? new String[][]{
+                    {"TVHTML5", "5.20260707", "7", "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"},
+                    {"WEB", "2.20260708.00.00", "1", ua()},
+                    {"WEB_REMIX", "1.20260707.12.00", "67", ua()},
+                    {"IOS", "21.26.4", "5", "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"},
+                    {"ANDROID", "21.26.364", "3", "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip"},
+                    {"ANDROID_VR", "1.65.10", "28", "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"},
+                }
+                : new String[][]{
+                    {"TVHTML5", "5.20260707", "7", "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1"},
+                    {"VISIONOS", "1.02", "101", "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"},
+                    {"IOS", "21.26.4", "5", "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"},
+                    {"WEB", "2.20260708.00.00", "1", ua()},
+                    {"ANDROID", "21.26.364", "3", "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip"},
+                    {"ANDROID_VR", "1.65.10", "28", "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"},
+                };
         String reason = "";
         StringBuilder cliLog = new StringBuilder();
+        // 6.7.84：外层套两种头部模式——实测带 cookie+auth 让 player 直接 400 INVALID_ARGUMENT，
+        // 所以先试「只 cookie」（pass=0），再试「cookie+auth」（pass=1）。
+        for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < clients.length; i++) {
             try {
                 if (i > 0) { try { Thread.sleep(400); } catch (Throwable ignored) {} }
+                // 6.7.100：pass0（无 auth）的 WEB_REMIX 能 OK 但直链整首下载 403，跳过；留给 pass1
+                if (pass == 0 && "WEB_REMIX".equals(clients[i][0])) continue;
                 if (!"VISIONOS".equals(clients[i][0]) && !potTried) {
                     potTried = true;
                     for (int ptTry = 0; ptTry < 3 && potTok.isEmpty(); ptTry++) {
@@ -2872,6 +3940,27 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     client.put("deviceModel", "iPhone16,2");
                     client.put("osName", "iPhone");
                     client.put("osVersion", "17.4");
+                } else if (clients[i][3] != null && clients[i][3].indexOf("Tizen") >= 0) {
+                    client.put("deviceMake", "Samsung");
+                    client.put("deviceModel", "UKS9800");
+                    client.put("osName", "Tizen");
+                    client.put("osVersion", "2.4.0");
+                } else if ("ANDROID_MUSIC".equals(clients[i][0])) {
+                    client.put("androidSdkVersion", 32);
+                    client.put("osName", "Android");
+                    client.put("osVersion", "13");
+                    client.put("deviceMake", "Google");
+                    client.put("deviceModel", "Pixel 7");
+                } else if ("ANDROID_CREATOR".equals(clients[i][0])) {
+                    client.put("androidSdkVersion", 30);
+                    client.put("osName", "Android");
+                    client.put("osVersion", "11");
+                } else if ("ANDROID_VR".equals(clients[i][0])) {
+                    client.put("androidSdkVersion", 32);
+                    client.put("deviceMake", "Oculus");
+                    client.put("deviceModel", "Quest 3");
+                    client.put("osName", "Android");
+                    client.put("osVersion", "12");
                 } else if ("VISIONOS".equals(clients[i][0])) {
                     client.put("deviceMake", "Apple");
                     client.put("deviceModel", "RealityDevice17,1");
@@ -2884,24 +3973,35 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 body.put("context", ctx);
                 body.put("contentCheckOk", true);
                 body.put("racyCheckOk", true);
+                try {
+                    final JSONObject pc2 = new JSONObject();
+                    final JSONObject cpc2 = new JSONObject();
+                    cpc2.put("html5Preference", "HTML5_PREF_WANTS");
+                    if (sYtSts > 0) cpc2.put("signatureTimestamp", sYtSts);
+                    pc2.put("contentPlaybackContext", cpc2);
+                    body.put("playbackContext", pc2);
+                } catch (Throwable ignored) {}
                 final String potPlayer = (sYtPotVd != null && !sYtPotVd.isEmpty()) ? sYtPotVd : potTok;
                 if (!potPlayer.isEmpty()) {
                     JSONObject sid = new JSONObject();
                     sid.put("poToken", potPlayer);
                     body.put("serviceIntegrityDimensions", sid);
                 }
+                // 6.7.79：实测（同机直接打 youtubei/v1/player）音乐视频对所有 client 都是
+                // LOGIN_REQUIRED（非音乐视频 VISIONOS 仍 OK）——YouTube 现在对音乐内容要登录态。
+                // 所以把登录 cookie + 对应 origin 的 SAPISIDHASH 给**每一个** client 都带上。
+                final String apiBase = "WEB_REMIX".equals(clients[i][0])
+                        ? "https://music.youtube.com" : "https://www.youtube.com";
+                final String ytAuth = (pass == 1) ? ytAuthHFor(apiBase) : "";
+                final String ckAll = ytCookieHeader();
                 String hs = "Content-Type: application/json"
                         + "\nX-YouTube-Client-Name: " + clients[i][2]
                         + "\nX-YouTube-Client-Version: " + clients[i][1]
-                        + "\nUser-Agent: " + clients[i][3]
-                        + (("TVHTML5".equals(clients[i][0]) || "WEB_REMIX".equals(clients[i][0]))
-                            && ytCookieHeader() != null && !ytCookieHeader().isEmpty()
-                            ? "\nCookie: " + ytCookieHeader() : "")
+                        + "\nUser-Agent: " + ("WEB_REMIX".equals(clients[i][0]) ? cleanWebLoginUa() : clients[i][3])
+                        + (!ytAuth.isEmpty() ? "\n" + ytAuth : "")
+                        + (ckAll != null && !ckAll.isEmpty() ? "\nCookie: " + ckAll : "")
                         + (sYtVisitor != null && !sYtVisitor.isEmpty()
                             ? "\nX-Goog-Visitor-Id: " + sYtVisitor : "");
-                // 恢复原端点：VISIONOS 走 www.youtube.com（music.youtube.com 端点下发的直链实测会 403）
-                final String apiBase = "WEB_REMIX".equals(clients[i][0])
-                        ? "https://music.youtube.com" : "https://www.youtube.com";
                 final JSONObject j = new JSONObject(http("POST",
                         apiBase + "/youtubei/v1/player?prettyPrint=false", hs, body.toString()));
                 final JSONObject ps = j.optJSONObject("playabilityStatus");
@@ -2926,6 +4026,16 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     }
                     spDiag("ytFmt " + clients[i][0] + " total=" + (afd == null ? -1 : afd.length())
                             + " url=" + nUrl + " cipher=" + nCip);
+                    // 6.7.92：OK 了但没直链——看看到底是 SABR 还是 HLS
+                    try {
+                        final JSONObject f0 = (afd == null || afd.length() == 0) ? null : afd.optJSONObject(0);
+                        spDiag("ytFmt2 " + clients[i][0]
+                                + " hls=" + ((sd == null || sd.optString("hlsManifestUrl", "").isEmpty()) ? 0 : 1)
+                                + " dash=" + ((sd == null || sd.optString("dashManifestUrl", "").isEmpty()) ? 0 : 1)
+                                + " abr=" + ((f0 == null || f0.optString("serverAbrStreamingUrl", "").isEmpty()) ? 0 : 1)
+                                + " keys=" + (f0 == null ? "none" : f0.names().toString())
+                                + " hlsLen=" + (sd == null ? 0 : sd.optString("hlsManifestUrl", "").length()));
+                    } catch (Throwable ignored) {}
                 } catch (Throwable ignored) {}
                 // 6.5.86：VISIONOS 成功 = 不用 pot 也能整首下
                 if ("VISIONOS".equals(clients[i][0])) sLastYtPotUsed = true;
@@ -2942,12 +4052,29 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     reason = (reason.isEmpty() ? "" : reason + " | ") + clients[i][0] + ": 没有音频流";
                     continue;
                 }
+                // 6.7.99：直链快测（Queue 403 就换下一个客户端）
+                final String qUa = "WEB_REMIX".equals(clients[i][0]) ? cleanWebLoginUa() : clients[i][3];
+                if (!ytUrlQuickOk(url, qUa)) {
+                    cliLog.append(clients[i][0]).append(":urlDead | ");
+                    reason = (reason.isEmpty() ? "" : reason + " | ") + clients[i][0] + ": 直链 403";
+                    continue;
+                }
+                // 6.7.106：快测通过还不够——无 pot 的直链只能下前 1MB，
+                // 直接接受会让 10 秒后的整首下载 403。这里先探 1MB 之外。
+                if (!"VISIONOS".equals(clients[i][0]) && !ytUrlFullOk(url, qUa)) {
+                    cliLog.append(clients[i][0]).append(":noPot1M | ");
+                    reason = (reason.isEmpty() ? "" : reason + " | ") + clients[i][0]
+                            + ": 直链只能下前 1MB（无 PO token）";
+                    continue;
+                }
                 sLastYtClient = clients[i][0];
                 sLastYtUa = clients[i][3];
                 try {
                     final boolean fullOk = "VISIONOS".equals(clients[i][0]) || !potTok.isEmpty();
                     if (sYtUrlMeta.size() > 128) sYtUrlMeta.clear();
-                    sYtUrlMeta.put(url, (fullOk ? "1" : "0") + "|" + clients[i][3]);
+                    final String dlUa = "WEB_REMIX".equals(clients[i][0]) ? cleanWebLoginUa() : clients[i][3];
+                    sLastYtUa = dlUa;
+                    sYtUrlMeta.put(url, (fullOk ? "1" : "0") + "|" + dlUa + "|" + sLastYtClen);
                 } catch (Throwable ignored) {}
                 // 6.5.86：VISIONOS 客户端不用 PO token 也能整首下，Range 走全量
                 if ("VISIONOS".equals(clients[i][0])) sLastYtPotUsed = true;
@@ -2961,7 +4088,24 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 reason = (reason.isEmpty() ? "" : reason + " | ") + clients[i][0] + ": " + t.getMessage();
             }
         }
-        spDiag("ytCli " + cliLog);
+        }   // pass
+        spDiag("ytCli ck=" + ((ytCookieHeader() == null || ytCookieHeader().isEmpty()) ? 0 : 1)
+                + " auth=" + (ytAuthHFor("https://www.youtube.com").isEmpty() ? 0 : 1)
+                + " pot=" + potTok.length() + " " + cliLog);
+        // 6.7.122：原生所有客户端都被 LOGIN_REQUIRED 拦 → 用 WebView（真浏览器 + Google 登录态）发 player 请求
+        try {
+            final String wvU = ytPlayerViaWeb(id, potTok);
+            if (wvU != null && !wvU.isEmpty()) { spDiag("ytCli -> WEBVIEW ok"); return wvU; }
+        } catch (Throwable tw) { spDiag("ytWeb EX " + tw); }
+        // 6.7.80：所有 client 都不行时，用登录态直接读 watch 页的 playerResponse 再试一次
+        try {
+            final String wu = ytWatchFallback(id, potTok);
+            if (!wu.isEmpty()) {
+                sLastYtPotUsed = (potTok != null && !potTok.isEmpty());
+                spDiag("ytCli -> WATCHPAGE pot=" + potTok.length());
+                return wu;
+            }
+        } catch (Throwable t) { spDiag("ytWatch EX2 " + t); }
         throw new Exception("YouTube Music 无法播放: " + reason);
     }
 
@@ -3053,7 +4197,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     }
 
     private static void selfTest() {
-        spDiag("SELFTEST 6.7.57 start");
+        spDiag("SELFTEST 6.7.127 start");
         try { spDiag("activity=" + (sActivity == null ? "null" : sActivity.getClass().getName())); }
         catch (Throwable ignored) {}
         try {
@@ -3219,6 +4363,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         try {
             if (sModRoot == null || sModRoot.isEmpty()) return;
             final File f = new File(sModRoot, "sp_login.log");
+            rotateIfBig(f, 2L * 1024 * 1024);
             final StringBuilder sb = new StringBuilder();
             sb.append(msg).append((char) 10);
             final FileOutputStream fo = new FileOutputStream(f, true);
@@ -3882,6 +5027,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     }
 
     private static String neStream(String id) throws Exception {
+        String lastInfo = "";
         String[] urls = {
                 "https://music.163.com/api/song/enhance/player/url/v1?ids=[" + id + "]&level=standard&encodeType=mp3",
                 "https://music.163.com/api/song/enhance/player/url/v1?ids=[" + id + "]&level=standard&encodeType=aac",
@@ -3896,10 +5042,15 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     JSONObject first = data == null ? null : data.optJSONObject(0);
                     String url = first == null ? "" : val(first, "url");
                     if (url.startsWith("http://") || url.startsWith("https://")) return url;
+                    if (first != null) {
+                        lastInfo = "code=" + first.optInt("code", 0) + " fee=" + first.optInt("fee", 0)
+                                + " payed=" + first.optInt("payed", 0);
+                    }
                 } catch (Throwable ignored) {}
                 if (sNECookie.isEmpty()) break;
             }
         }
+        favLog("neStream fail id=" + id + " " + lastInfo + " cookie=" + (sNECookie.isEmpty() ? 0 : 1));
         throw new Exception(sNECookie.isEmpty() ? "需要登录网易云或该曲无版权" : "该曲需要会员/无版权");
     }
     private static Page kgRank(int src) throws Exception {
@@ -4193,12 +5344,12 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     /** 6.7.1：各源的「歌单页签」缓存（名字 / id），横栏上每个歌单一个页签。 */
     private static final String[][] sRecPlName = new String[7][];
     private static final String[][] sRecPlId = new String[7][];
+    private static final boolean[] sRecPlLoading = new boolean[7];
 
     private static void ensureRecPlTabsAsync(final int src) {
         if (src < 0 || src > 6 || src == 3) return;
-        if (sRecPlName[src] != null) return;
-        sRecPlName[src] = new String[0];
-        sRecPlId[src] = new String[0];
+        if (sRecPlName[src] != null || sRecPlLoading[src]) return;
+        sRecPlLoading[src] = true;
         new Thread(new Runnable() { @Override public void run() {
             String[][] pls = null;
             try {
@@ -4225,6 +5376,12 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 if (n0.isEmpty()) n0 = "歌单";
                 nm.add(n0); id.add(pls[i][1]);
                 desc.add(pls[i].length > 2 && pls[i][2] != null ? pls[i][2] : "");
+            }
+            sRecPlLoading[src] = false;
+            if (nm.isEmpty()) {
+                // 拉空不缓存空数组，下次切源/展开「更多」允许重新拉取
+                sRecPlName[src] = null; sRecPlId[src] = null; sRecPlDesc[src] = null;
+                return;
             }
             sRecPlName[src] = nm.toArray(new String[0]);
             sRecPlId[src] = id.toArray(new String[0]);
@@ -4352,8 +5509,11 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             }
             nm.add(name);
         }
-        if (src == 0) { nm.add("红心"); nm.add("探索"); nm.add("小众"); nm.add("电台"); }
-        else { nm.add("每日推荐"); nm.add("猜你喜欢"); nm.add("热歌榜"); }
+        if (src == 0) {
+            nm.add("红心"); nm.add("探索"); nm.add("小众"); nm.add("电台");
+            // 6.7.60：恢复每日推荐/猜你喜欢/热歌榜（追加在 4 档 FM 后，保留原 FM 下标与 t0..t3 语义）
+            nm.add("每日推荐"); nm.add("猜你喜欢"); nm.add("热歌榜");
+        } else { nm.add("每日推荐"); nm.add("猜你喜欢"); nm.add("热歌榜"); }
         return nm.toArray(new String[0]);
     }
 
@@ -4383,6 +5543,16 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         final String[] plN = sRecPlName[msrc];
         final String[] plI = sRecPlId[msrc];
         final String[] plD = sRecPlDesc[msrc];
+        if (msrc == 0) {
+            final String[] cNames = {"每日推荐", "猜你喜欢", "热歌榜"};
+            for (int ci = 0; ci < 3; ci++) {
+                DT.add(cNames[ci]); DA.add("酷狗概念版"); DB.add(""); DP.add("ctab:" + (4 + ci));
+            }
+            final String[] fmNames = {"红心", "探索", "小众", "电台"};
+            for (int fi = 0; fi < 4; fi++) {
+                DT.add(fmNames[fi]); DA.add("私人 FM"); DB.add(""); DP.add("fm:" + fi);
+            }
+        }
         if (plN != null && plI != null) {
             for (int k = 0; k < plN.length && k < plI.length; k++) {
                 DT.add(plN[k] == null ? "歌单" : plN[k]);
@@ -4409,6 +5579,9 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         if (tok.startsWith("fm:")) {
             gotoTab = parseInt(tok.substring(3));
             if (gotoTab < 0 || gotoTab > 3) gotoTab = 0;
+        } else if (tok.startsWith("ctab:")) {
+            gotoTab = parseInt(tok.substring(5));
+            if (gotoTab < 4 || gotoTab > 6) gotoTab = 4;
         } else if (tok.startsWith("pl:")) {
             sRecPin.put(src, tok.substring(3));
             gotoTab = 0;
@@ -4465,7 +5638,12 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         final int np = (pin != null && !pin.isEmpty()) ? 1 : 0;
         if (np == 1 && tab == 0) return playlistTracksFor(src, pin);
         tab = tab - np;
-        if (src == 0) return kgConceptFm(Math.max(0, Math.min(3, tab)));
+        if (src == 0) {
+            if (tab == 4) return kgDaily(0);
+            if (tab == 5) return kgGuess(0);
+            if (tab == 6) return kgRank(0);
+            return kgConceptFm(Math.max(0, Math.min(3, tab)));
+        }
         if (tab >= 3) {
             // 6.7.1：横栏上的歌单页签——直接打开该歌单的曲目
             final String[] ids = (src >= 0 && src <= 6) ? sRecPlId[src] : null;
@@ -4705,6 +5883,17 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     private static int beginListLoading() {
         final int token = ++sListLoadingSeq;
         try { UiShell.setListLoading(true); } catch (Throwable ignored) {}
+        // 6.7.75：兑底——扫描再慢也不能让列表永久转圈；35s 后强制收尾并记日志
+        try {
+            sMain.postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (token == sListLoadingSeq) {
+                        favLog("listLoading timeout token=" + token);
+                        try { UiShell.setListLoading(false); } catch (Throwable ignored) {}
+                    }
+                }
+            }, 35000L);
+        } catch (Throwable ignored) {}
         return token;
     }
 
@@ -4905,6 +6094,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     final String failedTitle = sNowTitle.length() > 0 ? sNowTitle
                             : ((sIndex >= 0 && sIndex < T.size()) ? T.get(sIndex) : "");
                     favLog("playFailNext seq=" + seq + " reason=" + why + " failed=" + failedTitle + " streak=" + sFailStreak);
+                    spDiag("PLAY_FAIL why=" + why + " title=" + failedTitle + " streak=" + sFailStreak);
                     final MediaPlayer bad = sPlayer;
                     sPlayer = null;
                     if (bad != null) { try { bad.release(); } catch (Throwable ignored) {} }
@@ -4936,6 +6126,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     }
 
     private static void playRemotePrepared(final String url, final String headers) {
+        final long t0 = System.currentTimeMillis();
         final int seq = sPlaySeq;
         sPos = 0; sDur = 0; sPrepared = false; sPlaying = false;
         // 6.5.23：上一局停在的那首/那一秒，重开后第一次播到它时续上
@@ -4955,12 +6146,14 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     }
                     releaseParkedPlayer();
                     sPrepared = true; sDur = p.getDuration();
+                    spDiag("playPrepared net dur=" + sDur + " in=" + (System.currentTimeMillis() - t0) + "ms");
                     try { applyPlayerVolume(p); } catch (Throwable ignored) {}
                     p.start(); sPlaying = true;
                     sFailStreak = 0;
                     if (resumeAt > 0 && sDur > resumeAt + 1500) {
                         try { p.seekTo(resumeAt); sPos = resumeAt; } catch (Throwable ignored) {}
                     }
+                    precacheNextAsync(sPlaySrc, sIndex);   // 6.7.123：起播后再预取下首，不抢准备期带宽
                     UiShell.setTrackSource(code(sPlaySrc));
                     applyState();
                 }
@@ -4972,6 +6165,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 @Override public boolean onError(MediaPlayer p, int what, int extra) {
                     sPlaying = false; sPrepared = false;
                     favLog("playRemote onError what=" + what + " extra=" + extra + " seq=" + seq);
+                    spDiag("playRemote onError what=" + what + " extra=" + extra + " seq=" + seq);
                     failPlayNext(seq, what + "/" + extra);
                     return true;
                 }
@@ -4980,6 +6174,290 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         } catch (Throwable t) {
             sPlaying = false; sPrepared = false;
             failPlayNext(seq, String.valueOf(t));
+        }
+    }
+
+    /** 6.7.120：YouTube 音频（源 5 / 源 6）的播放入口——字节流由 YtStreamSource 提供，
+     *  不再让系统 MediaPlayer 自己去抓 HTTP。取不到流就直接失败跳下一首，没有回退分支。 */
+    private static void playYtAudio(final String url, final String cacheKey) {
+        final long t0 = System.currentTimeMillis();
+        final int seq = sPlaySeq;
+        sPos = 0; sDur = 0; sPrepared = false; sPlaying = false;
+        final int resumeAt = (sResumeIdx >= 0 && sResumeIdx == sIndex) ? sResumePos : 0;
+        sResumeIdx = -1;
+        try {
+            final YtStreamSource src = new YtStreamSource(url, ytUaForUrl(url), ytClenForUrl(url), cacheKey);
+            final MediaPlayer mp = new MediaPlayer();
+            sPlayer = mp;
+            mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            mp.setDataSource(src);
+            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                @Override public void onPrepared(MediaPlayer p) {
+                    if (seq != sPlaySeq || p != sPlayer) {
+                        try { p.release(); } catch (Throwable ignored) {}
+                        return;
+                    }
+                    releaseParkedPlayer();
+                    sPrepared = true; sDur = p.getDuration();
+                    spDiag("playPrepared key=" + cacheKey + " dur=" + sDur
+                            + " in=" + (System.currentTimeMillis() - t0) + "ms");
+                    try { applyPlayerVolume(p); } catch (Throwable ignored) {}
+                    p.start(); sPlaying = true;
+                    sFailStreak = 0;
+                    if (resumeAt > 0 && sDur > resumeAt + 1500) {
+                        try { p.seekTo(resumeAt); sPos = resumeAt; } catch (Throwable ignored) {}
+                    }
+                    precacheNextAsync(sPlaySrc, sIndex);   // 6.7.123：起播后再预取下首
+                    UiShell.setTrackSource(code(sPlaySrc));
+                    applyState();
+                }
+            });
+            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override public void onCompletion(MediaPlayer p) { sPlaying = false; next(true); }
+            });
+            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override public boolean onError(MediaPlayer p, int what, int extra) {
+                    sPlaying = false; sPrepared = false;
+                    favLog("ytSrc onError what=" + what + " extra=" + extra + " seq=" + seq);
+                    spDiag("ytSrc onError what=" + what + " extra=" + extra + " seq=" + seq
+                            + " rev=" + src.rev());
+                    failPlayNext(seq, what + "/" + extra);
+                    return true;
+                }
+            });
+            mp.prepareAsync();
+        } catch (Throwable t) {
+            sPlaying = false; sPrepared = false;
+            favLog("playYtAudio EX " + t);
+            spDiag("playYtAudio EX " + t);
+            failPlayNext(seq, String.valueOf(t));
+        }
+    }
+
+    /** 6.7.120：直链对应音频的总字节数（取流时记在 sYtUrlMeta 第三段）。 */
+    private static long ytClenForUrl(String url) {
+        try {
+            final String m = sYtUrlMeta.get(url);
+            if (m != null) {
+                final String[] p = m.split("\\|");
+                if (p.length >= 3) return Long.parseLong(p[2].trim());
+            }
+        } catch (Throwable ignored) {}
+        return -1L;
+    }
+
+    /**
+     * 6.7.120：YouTube 音频数据源（android.media.MediaDataSource）。
+     *   HTTP 这一层从系统 MediaPlayer 手里拿回来，由我们自己发：
+     *     - UA 用取流时那条（sYtUrlMeta）；自己发 Range: bytes=0-；
+     *     - 顺序下载边下边播：readAt 等数据到位后从本地文件读给解码器；
+     *     - 下完把 .part 改名成 .m4a；同一个 cacheKey 下次进来直接读这个文件，不联网也不取流。
+     *   所有播放只有一条路：ytStream 直链 → 本数据源 → MediaPlayer。
+     */
+    /** 6.7.123：数据源正在下当前曲（预缓存等它下完再开始，不抢带宽）。 */
+    private static volatile boolean sYtStreamBusy = false;
+
+    private static final class YtStreamSource extends android.media.MediaDataSource {
+        private final String mUrl;
+        private final String mKey;
+        private final String mUa;
+        private final File mPart;
+        private final File mFull;
+        private final Object mLock = new Object();
+        private volatile long mHave = 0L;
+        private volatile long mTotal = -1L;
+        private volatile boolean mDone = false;
+        private volatile boolean mClosed = false;
+        private volatile String mErr = "";
+        private java.io.RandomAccessFile mRafR;
+        private java.io.RandomAccessFile mRafW;
+        private java.net.HttpURLConnection mConn;
+        private Thread mTh;
+
+        YtStreamSource(String url, String ua, long clen, String cacheKey) throws Exception {
+            mUrl = url;
+            mKey = cacheKey;
+            mUa = (ua == null || ua.isEmpty())
+                    ? "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip" : ua;
+            if (clen > 0L) mTotal = clen;
+            final File dir = new File(sDataDir, "stream");
+            if (!dir.isDirectory()) dir.mkdirs();
+            File full = null;
+            File part;
+            if (cacheKey != null && !cacheKey.isEmpty()) {
+                final String nm = md5Hex(cacheKey);
+                full = new File(dir, nm + ".m4a");
+                part = new File(dir, nm + ".m4a.part");
+            } else {
+                part = new File(dir, "t" + System.nanoTime() + ".part");
+            }
+            mFull = full;
+            mPart = part;
+            if (full != null && full.isFile() && full.length() > 68000L) {
+                // 以前下好的完整文件：纯本地读，不联网
+                mRafR = new java.io.RandomAccessFile(full, "r");
+                mHave = full.length();
+                if (mTotal <= 0L) mTotal = mHave;
+                mDone = true;
+                spDiag("ytSrc local key=" + cacheKey + " len=" + mHave);
+                return;
+            }
+            try { if (mPart.exists()) mPart.delete(); } catch (Throwable ignored) {}
+            mRafW = new java.io.RandomAccessFile(mPart, "rw");
+            mRafR = new java.io.RandomAccessFile(mPart, "r");
+            spDiag("ytSrc open key=" + cacheKey + " clen=" + mTotal);
+            mTh = new Thread(new Runnable() {
+                @Override public void run() { downloadLoop(); }
+            });
+            mTh.start();
+        }
+
+        private void downloadLoop() {
+            sYtStreamBusy = true;
+            try {
+                // 6.7.123：分成两件事——fetchRange 一次取一段；外层失败要重试并续传
+                //  （以前一次失败就 throw -> mDone -> 后面的读全变 -1 = 假 EOF -> 跳歌/进度归零）
+                final long kChunk = 900L * 1024L;
+                long from = 0L;
+                int errStreak = 0;
+                long lastLog = 0L;
+                for (int i = 0; i < 800 && !mClosed; i++) {
+                    long got;
+                    try {
+                        got = fetchRange(from, kChunk);
+                        errStreak = 0;
+                    } catch (Throwable te) {
+                        mErr = String.valueOf(te);
+                        errStreak++;
+                        spDiag("ytSrc chunk ERR from=" + from + " " + te + " have=" + mHave);
+                        if (errStreak >= 8) break;
+                        try { Thread.sleep(400L * errStreak); } catch (Throwable ignored) {}
+                        continue;
+                    }
+                    if (got <= 0L) break;
+                    from += got;
+                    final long now = System.currentTimeMillis();
+                    if (now - lastLog >= 2000L) {
+                        lastLog = now;
+                        spDiag("ytSrc chunk from=" + from + " have=" + mHave + " total=" + mTotal);
+                    }
+                    if (mTotal > 0L && from >= mTotal) break;
+                }
+                if (!mClosed) {
+                    spDiag("ytSrc done have=" + mHave + " total=" + mTotal);
+                    if (mFull != null) {
+                        synchronized (mLock) {
+                            try { mRafW.close(); } catch (Throwable ignored) {}
+                            try { mRafR.close(); } catch (Throwable ignored) {}
+                            try { if (mFull.exists()) mFull.delete(); } catch (Throwable ignored) {}
+                            final boolean ok = mPart.renameTo(mFull);
+                            try {
+                                mRafR = new java.io.RandomAccessFile(ok ? mFull : mPart, "r");
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+                    if (mFull != null) cacheIndexAdd(mKey);
+                    streamTrim();
+                }
+            } catch (Throwable t) {
+                if (!mClosed) {
+                    mErr = String.valueOf(t);
+                    spDiag("ytSrc ERR " + t + " have=" + mHave);
+                }
+            } finally {
+                sYtStreamBusy = false;
+                mDone = true;
+                synchronized (mLock) { mLock.notifyAll(); }
+                // 6.7.124：本曲下完了 → 把被 sYtStreamBusy 挡掉的预取踢回来（不然切歌后预加载就断了）
+                try { precacheNextAsync(sPlaySrc, sIndex); } catch (Throwable ignored) {}
+            }
+        }
+
+        /** 6.7.123：取一段 Range 写进文件（边写边 notify 读线程）；返回本次写进去的字节数。 */
+        private long fetchRange(long from, long kChunk) throws Exception {
+            final java.net.HttpURLConnection c =
+                    (java.net.HttpURLConnection) new java.net.URL(mUrl).openConnection();
+            mConn = c;
+            c.setInstanceFollowRedirects(true);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            c.setRequestProperty("User-Agent", mUa);
+            c.setRequestProperty("Range", "bytes=" + from + "-" + (from + kChunk - 1));
+            final int code = c.getResponseCode();
+            if (code != 200 && code != 206) {
+                c.disconnect();
+                throw new java.io.IOException("HTTP " + code + " @" + from);
+            }
+            final String cr = c.getHeaderField("Content-Range");
+            if (cr != null) {
+                final int sl = cr.lastIndexOf('/');
+                if (sl > 0) {
+                    try { mTotal = Long.parseLong(cr.substring(sl + 1).trim()); } catch (Throwable ignored) {}
+                }
+            }
+            if (mTotal <= 0L) {
+                final int cl = c.getContentLength();
+                if (cl > 0) mTotal = from + cl;
+            }
+            final java.io.InputStream in = c.getInputStream();
+            final byte[] buf = new byte[64 * 1024];
+            int r;
+            long got = 0L;
+            while (!mClosed && (r = in.read(buf)) > 0) {
+                synchronized (mLock) {
+                    mRafW.seek(mHave);
+                    mRafW.write(buf, 0, r);
+                    mHave += r;
+                    mLock.notifyAll();
+                }
+                got += r;
+            }
+            try { in.close(); } catch (Throwable ignored) {}
+            try { c.disconnect(); } catch (Throwable ignored) {}
+            return got;
+        }
+
+        String rev() { return "have=" + mHave + "/" + mTotal + (mErr.isEmpty() ? "" : " err=" + mErr); }
+
+        @Override public long getSize() { return mTotal; }
+
+        @Override public int readAt(long position, byte[] buffer, int offset, int size) {
+            if (size <= 0) return 0;
+            synchronized (mLock) {
+                // 6.7.123：只等数据，不设超时假 EOF。以前等 30 秒就 return -1，
+                // MediaPlayer 当成了文件结束 → onCompletion → 下一首 → 进度条归零。
+                long waited = 0L;
+                long mark = 0L;
+                while (!mClosed && !mDone && position + size > mHave) {
+                    try { mLock.wait(200L); } catch (InterruptedException ie) { break; }
+                    waited += 200L;
+                    if (waited - mark >= 5000L) {
+                        mark = waited;
+                        spDiag("ytSrc waitSlow pos=" + position + " have=" + mHave + " " + rev());
+                    }
+                }
+                if (mClosed) return -1;
+                if (position >= mHave) return -1;   // 走到这里只可能是下载真的结束了
+                final int n = (int) Math.min((long) size, mHave - position);
+                try {
+                    mRafR.seek(position);
+                    final int got = mRafR.read(buffer, offset, n);
+                    return got < 0 ? -1 : got;
+                } catch (Throwable t) {
+                    spDiag("ytSrc readAt ERR " + t);
+                    return -1;
+                }
+            }
+        }
+
+        @Override public void close() {
+            mClosed = true;
+            synchronized (mLock) { mLock.notifyAll(); }
+            try { if (mConn != null) mConn.disconnect(); } catch (Throwable ignored) {}
+            if (mTh != null) { try { mTh.interrupt(); } catch (Throwable ignored) {} }
+            try {
+                if (mPart != null && mPart.isFile() && (mFull == null || !mFull.isFile())) mPart.delete();
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -5007,7 +6485,6 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         parkCurrentPlayer();
         releaseParkedPlayer();   // 6.7.56：切歌立即停掉上一首声音，避免等待下载期间还在放旧歌导致「只换信息没换音频/反过来」
         syncNowTrackUi();
-        precacheNextAsync(src, idx);   // 6.6.2：预缓存接下来的 N 首
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
@@ -5027,32 +6504,50 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                             }
                         }
                         if (tt.isEmpty() && !sTrackTitleCache.isEmpty()) tt = sTrackTitleCache;
+                        // 6.7.125：本地缓存命中就直接本地播（以前要先取流才到缓存判断 → 慢/撞 bot，等于没缓存）
+                        final String spHit = spCachedKey(id);
+                        if (spHit != null) {
+                            spDiag("ytPlay local key=" + spHit);
+                            sMain.post(new Runnable() {
+                                @Override public void run() {
+                                    if (seq == sPlaySeq) playYtAudio(spHit, spHit);
+                                }
+                            });
+                            return;
+                        }
                         // 6.7.56：沿用原 spMatchedStreamLocal 匹配 + ytDownloadStream 缓存键（与预缓存一致），外层重试 3 次且每次重新 ytStream 换直链
                         final SpYtMatch m = spPickYtMatch(id, tt, aa);
                         if (seq != sPlaySeq) return;
-                        String local = null;
-                        String lastE = "";
-                        for (int attempt = 0; attempt < 3 && local == null && seq == sPlaySeq; attempt++) {
-                            try {
-                                local = ytDownloadStream(ytStream(m.vid), "spv2_" + id + "_" + m.vid);
-                            } catch (Throwable te) {
-                                lastE = String.valueOf(te);
-                                favLog("spAudio attempt " + attempt + " fail id=" + id + " vid=" + m.vid + " " + lastE);
-                                if (attempt < 2) try { Thread.sleep(700L); } catch (Throwable ignored) {}
-                            }
-                        }
-                        if (local == null) throw new Exception(lastE.isEmpty() ? "音频下载失败" : lastE);
+                        // 6.7.120：直链 → YtStreamSource 流式播（缓存/回退都在数据源里，外面没有分支）
+                        final String spKey = "spv2_" + id + "_" + m.vid;
+                        final String spUrl = ytStreamRetry(m.vid);
                         if (seq != sPlaySeq) return;
-                        final String pth = local;
+                        spDiag("ytPlay stream key=" + spKey + " vid=" + m.vid
+                                + " clen=" + ytClenForUrl(spUrl) + " urlLen=" + spUrl.length());
                         sMain.post(new Runnable() {
-                            @Override public void run() { if (seq == sPlaySeq) playRemotePrepared(pth, ""); }
+                            @Override public void run() {
+                                if (seq == sPlaySeq) playYtAudio(spUrl, spKey);
+                            }
                         });
                         return;
                     }
                     String url;
+                    String ytKey = null;
                     if (src == 4) url = qqStream(id);
                     else if (src == 2) url = neStream(id);
-                    else if (src == 6) url = ytStreamFile(id, "yt_" + id);
+                    else if (src == 6) {
+                        // 6.7.125：本地已有就直揥本地，不取流；没有才去 ytStream
+                        final String lc6 = ytLocalCached("yt_" + id);
+                        ytKey = "yt_" + id;
+                        if (lc6 != null) {
+                            url = lc6;
+                            spDiag("ytPlay local key=" + ytKey + " len=" + lc6.length());
+                        } else {
+                            url = ytStreamRetry(id);
+                            spDiag("ytPlay stream key=" + ytKey + " clen=" + ytClenForUrl(url)
+                                    + " urlLen=" + url.length());
+                        }
+                    }
                     else {
                         // 6.7.16：酷狗取流偶发失败（用户报「第一次点了没反应、第二次才行」）→ 试 3 次
                         Exception le = null;
@@ -5066,17 +6561,22 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                         }
                         if (url == null) throw le == null ? new Exception("取地址失败") : le;
                     }
-                    final String hs = src == 6 ? ""
-                            : src == 4 ? qqH() : src == 2 ? neH() : kgH();
+                    final String hs = src == 4 ? qqH() : src == 2 ? neH() : kgH();
                     final String urlF = url;
+                    final String keyF = ytKey;
                     sMain.post(new Runnable() {
                         @Override public void run() {
-                            if (seq == sPlaySeq) playRemotePrepared(urlF, hs);
+                            if (seq != sPlaySeq) return;
+                            if (keyF != null) playYtAudio(urlF, keyF);
+                            else playRemotePrepared(urlF, hs);
                         }
                     });
                 } catch (final Throwable t) {
                     favLog("playSourceTrack FAIL src=" + src + " id=" + id + " err=" + t);
-                    failPlayNext(seq, t.getMessage() == null ? String.valueOf(t) : t.getMessage());
+                    spDiag("playSourceTrack FAIL src=" + src + " id=" + id + " err=" + t);
+                    final String emsg = t.getMessage() == null ? String.valueOf(t) : t.getMessage();
+                    if (emsg.contains("LOGIN_REQUIRED") || emsg.contains("not a bot")) toastAuthHint(src);
+                    failPlayNext(seq, emsg);
                 }
             }
         }).start();
@@ -5173,26 +6673,53 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         } catch (Throwable ignored) {}
     }
 
+    private static final Object sLocalScanLock = new Object();
+
     private static void scanLocal() {
+        synchronized (sLocalScanLock) { scanLocalLocked(); }
+    }
+
+    private static void scanLocalLocked() {
         // 6.5.18：以前只扫一个写死的 /storage/emulated/0/Music，且不问权限。
-        // 开发者手机上既有权限又有歌，新玩家（未授权/没放歌）看到的就是空列表且无提示。
+        // 6.7.75：阶段日志 + 预算。6.7.76：①每次重扫先清 ALL_*（以前不清 → 扫几次就重复几首）
+        //   ②用户用 SAF 加了目录（或没有媒体权限）就不再递归硬编码目录
+        //   （实测：fsDone dirs=2 pending=188 count=0 ms=34598 → 30s 全烧在 Download 巨树上，白白等）。
+        final long tStart = System.currentTimeMillis();
+        final long fsBudgetMs = 12000L;
+        final int maxDirs = 6000;
+        final int maxDepth = 5;
+        final int treeN = sLocalTrees == null ? 0 : sLocalTrees.size();
+        ALL_T.clear(); ALL_A.clear(); ALL_B.clear(); ALL_P.clear();   // 6.7.76：幂等，避免重复累加
+        int count = 0, visitedDirs = 0, seenFiles = 0, cut = 0, fsSkipped = 0;
+        final boolean readable0 = localReadable();
         ArrayList<File> dirs = new ArrayList<>();
-        for (String r : kLocalRoots) {
-            File root = new File(r);
-            if (!root.exists()) {
-                try { root.mkdirs(); } catch (Throwable ignored) {}
+        ArrayList<Integer> deps = new ArrayList<>();
+        if (treeN > 0) fsSkipped = 1;          // 已用 SAF 指定目录 → 不递归硬编码目录
+        else if (!readable0) fsSkipped = 2;    // 没媒体权限 → 递归也是白跑
+        else {
+            for (String r : kLocalRoots) {
+                File root = new File(r);
+                if (!root.exists()) {
+                    try { root.mkdirs(); } catch (Throwable ignored) {}
+                }
+                if (!dirs.contains(root)) { dirs.add(root); deps.add(Integer.valueOf(0)); }
             }
-            if (!dirs.contains(root)) dirs.add(root);
         }
-        int count = 0;
         while (!dirs.isEmpty() && count < 1000) {
+            if (visitedDirs >= maxDirs) { cut = 2; break; }
+            if ((System.currentTimeMillis() - tStart) > fsBudgetMs) { cut = 1; break; }
             File d = dirs.remove(0);
+            final int dp = deps.remove(0).intValue();
+            visitedDirs++;
             File[] fs = d.listFiles();
             if (fs == null) continue;
+            seenFiles += fs.length;
             for (File f : fs) {
                 if (count >= 1000) break;
                 if (f.isDirectory()) {
-                    if (!f.getName().startsWith(".")) dirs.add(f);
+                    if (dp < maxDepth && !f.getName().startsWith(".")) {
+                        dirs.add(f); deps.add(Integer.valueOf(dp + 1));
+                    }
                 } else if (f.isFile() && audio(f.getName())) {
                     String n = f.getName();
                     int dot = n.lastIndexOf('.');
@@ -5208,10 +6735,30 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     count++;
                 }
             }
+            if ((visitedDirs % 100) == 0) {
+                favLog("localScan fs dirs=" + visitedDirs + " pending=" + dirs.size()
+                        + " files=" + seenFiles + " count=" + count
+                        + " ms=" + (System.currentTimeMillis() - tStart));
+            }
         }
+        favLog("localScan fsDone dirs=" + visitedDirs + " pending=" + dirs.size()
+                + " files=" + seenFiles + " count=" + count + " cut=" + cut
+                + " skipped=" + fsSkipped + " readable=" + readable0
+                + " ms=" + (System.currentTimeMillis() - tStart));
         // 6.5.95：自选本地目录（SAF tree）也扫进来（用户用系统文件夹选择器加的）
-        for (int ti = 0; ti < sLocalTrees.size() && count < 1000; ti++) {
-            try { count += scanLocalTree(sLocalTrees.get(ti), 1000 - count); } catch (Throwable ignored) {}
+        for (int ti = 0; ti < treeN && count < 1000; ti++) {
+            final long ts = System.currentTimeMillis();
+            int added = -1;
+            String err = "";
+            try {
+                added = scanLocalTree(sLocalTrees.get(ti), 1000 - count);
+                if (added > 0) count += added;
+            } catch (Throwable t) {
+                err = String.valueOf(t);
+            }
+            favLog("localScan tree[" + ti + "] added=" + added + " count=" + count
+                    + " ms=" + (System.currentTimeMillis() - ts)
+                    + " uri=" + sLocalTrees.get(ti) + (err.isEmpty() ? "" : " err=" + err));
         }
         if (count == 0) {
             // 6.5.96：scanLocal 现在在后台线程跑 → 权限请求/提示要回主线程
@@ -5219,27 +6766,37 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 @Override public void run() {
                     if (!localReadable()) {
                         requestLocalPermission();
-                        toast("需要存储权限才能读本地音乐，已请求授权（允许后重进本地源即可）");
+                        toast("读不到本地音乐：已申请存储/媒体权限（允许后重进本地源）；若没有弹窗，请点「本地目录」→「添加目录…」用系统文件选择器选文件夹（不需要权限）");
+                    } else if (sLocalTrees == null || sLocalTrees.isEmpty()) {
+                        toast("本地音乐为空：点上方「本地目录」→「添加目录…」选一个文件夹（系统文件选择器，不需要存储权限）");
                     } else {
-                        toast("本地音乐为空：把音频放进 /sdcard/Music 后重进本地源");
+                        toast("本地音乐为空：检查已添加的本地目录里有没有音频文件");
                     }
                 }
             });
         }
+        // 6.7.73：本地扫描结果入库→日志；6.7.75 追加 ms
+        favLog("localScan count=" + count + " trees=" + (sLocalTrees == null ? -1 : sLocalTrees.size())
+                + " readable=" + localReadable() + " ms=" + (System.currentTimeMillis() - tStart));
         DT.clear(); DA.clear(); DB.clear(); DP.clear();
         DT.addAll(ALL_T); DA.addAll(ALL_A); DB.addAll(ALL_B); DP.addAll(ALL_P);
     }
-    /** 6.5.95：自选本地目录（SAF tree，DocumentsContract 递归）。返回新增曲目数。 */
+
+    /** 6.5.95：自选本地目录（SAF tree，DocumentsContract 递归）。返回新增曲目数。6.7.75 加日志与预算。 */
     private static int scanLocalTree(String treeUri, int limit) {
         if (treeUri == null || treeUri.isEmpty() || sActivity == null) return 0;
-        int added = 0;
+        final long t0 = System.currentTimeMillis();
+        final long budgetMs = 20000L;
+        int added = 0, guard = 0, nullCursor = 0;
+        boolean cut = false;
+        final ArrayList<String> stack = new ArrayList<>();
         try {
             final Uri tree = Uri.parse(treeUri);
             final String rootDoc = android.provider.DocumentsContract.getTreeDocumentId(tree);
-            final ArrayList<String> stack = new ArrayList<>();
             stack.add(rootDoc);
-            int guard = 0;
-            while (!stack.isEmpty() && added < limit && guard++ < 2000) {
+            while (!stack.isEmpty() && added < limit && guard < 2000) {
+                if ((System.currentTimeMillis() - t0) > budgetMs) { cut = true; break; }
+                guard++;
                 final String docId = stack.remove(0);
                 final Uri children = android.provider.DocumentsContract
                         .buildChildDocumentsUriUsingTree(tree, docId);
@@ -5249,7 +6806,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                                 android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                                 android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
                         }, null, null, null);
-                if (c == null) continue;
+                if (c == null) { nullCursor++; continue; }
                 try {
                     while (c.moveToNext() && added < limit) {
                         final String cid = c.getString(0);
@@ -5270,8 +6827,100 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     try { c.close(); } catch (Throwable ignored) {}
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            favLog("localScan treeErr uri=" + treeUri + " " + t);
+        }
+        favLog("localScan treeDetail added=" + added + " docQueries=" + guard
+                + " nullCursor=" + nullCursor + " pending=" + stack.size()
+                + " cut=" + (cut ? 1 : 0) + " ms=" + (System.currentTimeMillis() - t0));
         return added;
+    }
+
+    // ===== 6.7.76：本地音乐收藏（不需要登录；存 data/local_fav.txt，可手动编辑） =====
+    private static final java.util.HashSet<String> sLocalFav = new java.util.HashSet<>();
+    private static final String LOCAL_FAV_FILE = "local_fav.txt";
+
+    private static void loadLocalFav() {
+        try {
+            if (sDataDir == null || sDataDir.isEmpty()) return;
+            final File f = new File(sDataDir, LOCAL_FAV_FILE);
+            if (!f.isFile()) { favLog("localFav none path=" + f.getAbsolutePath()); return; }
+            sLocalFav.clear();
+            final java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+            try {
+                String ln;
+                while ((ln = br.readLine()) != null) {
+                    ln = ln.trim();
+                    if (ln.isEmpty() || ln.startsWith("#")) continue;
+                    sLocalFav.add(ln);
+                    sFavIds.add("3:" + ln);
+                }
+            } finally { try { br.close(); } catch (Throwable ignored) {} }
+            favLog("localFav load n=" + sLocalFav.size());
+        } catch (Throwable t) { favLog("localFav load ERR " + t); }
+    }
+
+    private static void saveLocalFav() {
+        try {
+            if (sDataDir == null || sDataDir.isEmpty()) return;
+            final File f = new File(sDataDir, LOCAL_FAV_FILE);
+            final StringBuilder sb = new StringBuilder();
+            sb.append("# 沉浸播放 本地音乐收藏：每行一首曲目（路径 或 content:// 内容 URI），# 开头为注释；改完重进游戏生效\n");
+            final ArrayList<String> arr = new ArrayList<>(sLocalFav);
+            java.util.Collections.sort(arr);
+            for (int i = 0; i < arr.size(); i++) sb.append(arr.get(i)).append('\n');
+            final FileOutputStream fo = new FileOutputStream(f, false);
+            fo.write(sb.toString().getBytes("UTF-8"));
+            fo.close();
+            favLog("localFav save n=" + sLocalFav.size() + " path=" + f.getAbsolutePath());
+        } catch (Throwable t) { favLog("localFav save ERR " + t); }
+    }
+
+    /** 本地曲目收藏切换：只改本地文件，不需要登录、不写任何服务端。 */
+    private static void toggleLocalFav(String loc) {
+        final String key = loc == null ? "" : loc.trim();
+        if (key.isEmpty()) { toast("这首歌没有路径，收藏不了"); return; }
+        final boolean now = !sLocalFav.contains(key);
+        if (now) { sLocalFav.add(key); sFavIds.add("3:" + key); }
+        else { sLocalFav.remove(key); sFavIds.remove("3:" + key); }
+        saveLocalFav();
+        favLog("localFav toggle loc=" + key + " fav=" + now + " n=" + sLocalFav.size());
+        if (sPlaySrc == 3 && key.equals(sPlayId)) UiShell.setFavorited(now);
+        pushList();
+        toast(now ? "已收藏（本地）" : "已取消收藏（本地）");
+    }
+
+    /** 6.7.77：本地源「收藏」页——把 data/local_fav.txt 里的曲目铺到列表。 */
+    private static void showLocalFavPage() {
+        final Page p = new Page();
+        for (int i = 0; i < ALL_P.size(); i++) {
+            final String loc = ALL_P.get(i);
+            if (loc == null || !sLocalFav.contains(loc)) continue;
+            p.t.add(i < ALL_T.size() && ALL_T.get(i) != null ? ALL_T.get(i) : localNameOf(loc));
+            p.a.add(i < ALL_A.size() && ALL_A.get(i) != null ? ALL_A.get(i) : "");
+            p.b.add("");
+            p.p.add(loc);
+        }
+        // 收藏文件里有、但这次没扫到的（目录被移除等）也列出来，用文件名兜底
+        for (String loc : sLocalFav) {
+            if (loc == null || loc.isEmpty()) continue;
+            boolean found = false;
+            for (int k = 0; k < p.p.size(); k++) { if (loc.equals(p.p.get(k))) { found = true; break; } }
+            if (found) continue;
+            p.t.add(localNameOf(loc)); p.a.add(""); p.b.add(""); p.p.add(loc);
+        }
+        favLog("localFav page n=" + p.t.size() + " fav=" + sLocalFav.size());
+        setDisplay(p);
+    }
+
+    private static String localNameOf(String loc) {
+        String s = loc == null ? "" : loc;
+        try { final int i = s.lastIndexOf('/'); if (i >= 0) s = s.substring(i + 1); } catch (Throwable ignored) {}
+        try { s = Uri.decode(s); } catch (Throwable ignored) {}
+        final int dot = s.lastIndexOf('.');
+        if (dot > 0) s = s.substring(0, dot);
+        return s.isEmpty() ? "本地曲目" : s;
     }
 
     private static final java.util.ArrayList<String> sLocalTrees = new java.util.ArrayList<>();
@@ -5304,6 +6953,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     /** 6.7.35：移除第 idx 个本地目录（只是不再扫描，不删文件）。 */
     private static void localRemoveAt(int idx) {
         if (idx < 0 || idx >= sLocalTrees.size()) return;
+        favLog("localRemove idx=" + idx + " from=" + sLocalTrees.size());
         sLocalTrees.remove(idx);
         saveUiConfig();
         pushLocalFolders();
@@ -5355,6 +7005,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             } catch (Throwable ignored) {}
             final String s2 = u.toString();
             if (!sLocalTrees.contains(s2)) sLocalTrees.add(s2);
+            favLog("localPick uri=" + s2 + " trees=" + sLocalTrees.size());
             saveUiConfig();
             pushLocalFolders();   // 6.7.35：目录管理页要立刻看到新目录
             new Thread(new Runnable() {
@@ -5549,7 +7200,8 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         final boolean hasPin = pin != null && !pin.isEmpty();
         if (hasPin && tab == 0) return "pin" + pinHash8(pin);
         final int k = hasPin ? tab - 1 : tab;
-        return "t" + Math.max(0, Math.min(3, k));
+        final int maxK = (src == 0) ? 6 : 3;
+        return "t" + Math.max(0, Math.min(maxK, k));
     }
 
     private static String todayMapKey(int src, String key) { return src + "|" + key; }
@@ -5874,6 +7526,125 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         return -1;
     }
 
+
+    // ------------------------------------------------------------------
+    // 6.7.102：歌曲列表行首封面（开关 ui_list_cover，默认开）
+    //   行首原本只画「该行音源」的小圆点。打开开关后换成这首歌的封面缩略图：
+    //   图走已有的封面盘缓存 data/covers/<md5(url)>.jpg（与播放器封面同一份文件），
+    //   内存里还有 CoverArt 的 LRU，来回滚列表不重复解码。
+    //   没有缓存文件的丢后台单线程队列下载，下载完逐行回填（不重建面板）。
+    // ------------------------------------------------------------------
+    private static String sRowCoverSig = "";
+    private static final java.util.ArrayDeque<String[]> sRowCoverQ =
+            new java.util.ArrayDeque<String[]>();
+    private static boolean sRowCoverWorker = false;
+    private static final Object sRowCoverLock = new Object();
+
+    private static String rowCoverReferer(String url) {
+        if (url.startsWith("https://y.gtimg.cn")) return "https://y.qq.com/";
+        if (url.startsWith("https://music.163.com")) return "https://music.163.com/";
+        if (url.startsWith("https://i.ytimg.com")) return "https://music.youtube.com/";
+        return "https://www.kugou.com/";
+    }
+
+    /** 把当前列表每行的封面路径推给 UI；没缓存的丢后台下载（下载完逐行回填）。 */
+    private static void pushRowCovers(java.util.ArrayList<String> locs, int fallback) {
+        final int n = locs == null ? 0 : locs.size();
+        final String[] paths = new String[n];
+        final StringBuilder sig = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            paths[i] = "";
+            sig.append(locs == null || locs.get(i) == null ? "" : locs.get(i)).append('|');
+        }
+        final String sg = sig.toString();
+        sRowCoverSig = sg;
+        if (!sListCover || n == 0) {
+            UiShell.setRowCovers(paths);
+            return;
+        }
+        for (int i = 0; i < n; i++) {
+            final String tok = locs.get(i) == null ? "" : locs.get(i);
+            int fsrc = fallback;
+            String fid = tok;
+            if (fid.length() > 3 && fid.charAt(0) == 'x' && fid.charAt(2) == ':') {
+                final int ts = fid.charAt(1) - '0';
+                if (ts >= 0 && ts <= 6) { fsrc = ts; fid = fid.substring(3); }
+            }
+            if (fid.isEmpty()) continue;
+            if (fsrc == 3) { paths[i] = localCoverFile(fid); continue; }
+            String url = sCoverUrls.get(fsrc + "|" + fid);
+            if ((url == null || url.isEmpty()) && fsrc == 6) {
+                url = "https://i.ytimg.com/vi/" + fid + "/hqdefault.jpg";
+                rememberCover(6, fid, url);
+            }
+            if (url == null || url.isEmpty()) continue;
+            final File cf = coverCacheFile(url);
+            if (cf != null && cf.isFile() && cf.length() > 512) {
+                paths[i] = cf.getAbsolutePath();
+                continue;
+            }
+            if (i < 120) {
+                synchronized (sRowCoverLock) {
+                    sRowCoverQ.add(new String[]{sg, String.valueOf(i), url});
+                }
+            }
+        }
+        UiShell.setRowCovers(paths);
+        startRowCoverWorker();
+    }
+
+    private static void startRowCoverWorker() {
+        synchronized (sRowCoverLock) {
+            if (sRowCoverWorker) return;
+            sRowCoverWorker = true;
+        }
+        final Thread th = new Thread(new Runnable() {
+            @Override public void run() {
+                while (true) {
+                    final String[] job;
+                    synchronized (sRowCoverLock) {
+                        job = sRowCoverQ.poll();
+                        if (job == null) { sRowCoverWorker = false; return; }
+                    }
+                    try {
+                        final String sg = job[0];
+                        final int idx = parseInt(job[1]);
+                        final String url = job[2];
+                        if (!sg.equals(sRowCoverSig)) continue;
+                        File out = coverCacheFile(url);
+                        if (out == null) continue;
+                        if (!(out.isFile() && out.length() > 512)) {
+                            final byte[] data = httpBytes(url,
+                                    "User-Agent: " + ua() + "\nReferer: " + rowCoverReferer(url));
+                            if (data == null || data.length <= 512) continue;
+                            final File dir = out.getParentFile();
+                            if (dir != null && !dir.isDirectory()) dir.mkdirs();
+                            final File tmp = new File(dir,
+                                    out.getName() + ".rowtmp" + Thread.currentThread().getId());
+                            final FileOutputStream fo = new FileOutputStream(tmp);
+                            fo.write(data);
+                            fo.close();
+                            if (out.exists()) out.delete();
+                            if (!tmp.renameTo(out)) { tmp.delete(); continue; }
+                        }
+                        if (!sg.equals(sRowCoverSig)) continue;
+                        // 6.7.106：这是 rowcover 后台线程，碰 View 会 CalledFromWrongThreadException
+                        final String coverPath = out.getAbsolutePath();
+                        sMain.post(new Runnable() {
+                            @Override public void run() {
+                                try { UiShell.setRowCoverAt(idx, coverPath); } catch (Throwable ignored) {}
+                            }
+                        });
+                    } catch (Throwable t) {
+                        favLog("rowcover ERR " + t);
+                    }
+                }
+            }
+        }, "rowcover");
+        th.setDaemon(true);
+        th.start();
+    }
+
     private static void pushList() {
         // 6.5.13：列表推一次就批量刷一次收藏集（30s TTL 限流，不会刷屏）
         refreshFavSetAsync(sQueueView ? sQueueSource : sSource);
@@ -5892,6 +7663,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         UiShell.setTrackList(t.toArray(new String[0]), a.toArray(new String[0]), b.toArray(new String[0]));
         UiShell.setRowSources(srcCodes);
         UiShell.setRowStatuses(statuses);
+        pushRowCovers(ps, fallback);   // 6.7.102
         final StringBuilder favs = new StringBuilder();
         for (int i = 0; i < t.size(); i++) {
             final String loc = i < ps.size() ? ps.get(i) : "";
@@ -5915,6 +7687,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         saveQueue();
         pushPlaylistSheet();
         try { UiShell.setFavPosLabel(favTargetLabel(sSource)); } catch (Throwable ignored) {}
+        try { UiShell.setTransLangIndex(sTransLang); } catch (Throwable ignored) {}
     }
 
     /** 播放列表滑层的行（“标题 — 艺术家 · 专辑”），与左栏余量无关。6.5.20 */
@@ -5961,6 +7734,32 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         } catch (Throwable ignored) {}
         favQueryIfChanged();
         try { UiShell.setRowPlaying(rowPlayingIndex()); } catch (Throwable ignored) {}
+        saveQueue();
+    }
+
+    /** 6.7.67：从当前播放队列（T/A/B/P）删一首；正在播的也能删，删后接着放该位置的新一首。 */
+    private static void playlistDelete(final int idx) {
+        if (idx < 0 || idx >= T.size()) return;
+        final boolean wasCurrent = (idx == sIndex);
+        T.remove(idx);
+        if (idx < A.size()) A.remove(idx);
+        if (idx < B.size()) B.remove(idx);
+        if (idx < P.size()) P.remove(idx);
+        if (sIndex > idx) sIndex--;
+        if (wasCurrent) {
+            parkCurrentPlayer();
+            releaseParkedPlayer();
+            sPrepared = false;
+            sPlaying = false;
+            sPos = 0;
+            if (sIndex >= T.size()) sIndex = T.size() - 1;
+            if (sIndex >= 0) playIndex(sIndex);
+            else applyState();
+        } else {
+            applyState();
+        }
+        pushPlaylistSheet();
+        pushQueueData();
         saveQueue();
     }
 
@@ -7928,6 +9727,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
 
     private static void toggleFavAsync(final int src, final String id, final String title) {
         if (id == null || id.isEmpty()) { toast("这首歌没有 id，收藏不了"); return; }
+        if (src == 3) { toggleLocalFav(id); return; }   // 6.7.76：本地音乐不需登录，走本地收藏文件
         if (!loggedIn(src)) { toast("请先登录音源账号"); return; }
         new Thread(new Runnable() {
             @Override public void run() {
@@ -8008,7 +9808,12 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         final String key = sPlaySrc + ":" + (sPlayId == null ? "" : sPlayId);
         if (key.equals(sFavQueriedKey)) return;
         sFavQueriedKey = key;
-        if (sPlaySrc == 3 || sPlayId == null || sPlayId.isEmpty()) {
+        if (sPlaySrc == 3) {
+            // 6.7.76：本地曲目爱心读本地收藏文件（不等登录）
+            UiShell.setFavorited(sPlayId != null && !sPlayId.isEmpty() && sLocalFav.contains(sPlayId));
+            return;
+        }
+        if (sPlayId == null || sPlayId.isEmpty()) {
             UiShell.setFavorited(false);
             return;
         }
@@ -8197,6 +10002,19 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             // 6.5.11：换回 6.4.5 —— 直接插到当前播放队列 T 的「当前曲目之后」（下一首播放）
             final QTrack t = queueTrackFromDisplay(parseInt(v));
             if (t == null) { toast("没有选中歌曲"); return; }
+            if (sQueueMode == 0) {
+                // 6.7.104：单级模式（合并自协作者 6.6.20 的 ui_queue_mode）——
+                // 行「＋」直接追加到正在播放的队列末尾，不再插到下一首。
+                T.add(t.title);
+                A.add(t.artist);
+                B.add(t.album);
+                P.add("x" + t.src + ":" + t.locator);
+                sPlaylistVersion++;
+                updateControls();
+                if (sQueueView) pushList();
+                toast("已加入播放队列：" + t.title);
+                return;
+            }
             final int at = Math.min(T.size(), Math.max(0, sIndex + 1));
             T.add(at, t.title);
             A.add(at, t.artist);
@@ -8291,6 +10109,31 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             in.close();
             return new String(bo.toByteArray(), "UTF-8");
         } catch (Throwable t) { return ""; }
+    }
+
+    /** 6.7.71：删除日志（不动账号/配置/队列）。world_mesh.log 是 C++ 持有句柄，走 native 截断重开。 */
+    private static void logsClear() {
+        try {
+            try { World.resetWorldLog(); } catch (Throwable ignored) {}
+            int n = 0;
+            final java.util.ArrayList<File> files = new java.util.ArrayList<>();
+            if (sDataDir != null && !sDataDir.isEmpty()) {
+                files.add(new File(sDataDir, "world_mesh.log.1"));
+                files.add(new File(sDataDir, "world_mesh2.log"));
+                files.add(new File(sDataDir, "fav.log"));
+            }
+            if (sModRoot != null && !sModRoot.isEmpty()) {
+                files.add(new File(sModRoot, "sp_login.log"));
+                files.add(new File(sModRoot, "sp_login.log.1"));
+                files.add(new File(sModRoot, "ui_action.log"));
+                files.add(new File(sModRoot, "ui_action.log.1"));
+            }
+            for (int i = 0; i < files.size(); i++) {
+                final File f = files.get(i);
+                if (f.exists() && f.delete()) n++;
+            }
+            toast("已删除 " + n + " 个日志文件");
+        } catch (Throwable t) { toast("删除日志失败: " + t.getMessage()); }
     }
 
     /** 6.7.33：把 dataDir / modRoot 下的日志打进一个 zip 交给 SAF（用户自己选保存位置）。 */
@@ -9628,7 +11471,24 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         persistHomeTab(tab, false);
         if (tab == 1) {
             if (sSource == 3) {
-                DT.clear(); DA.clear(); DB.clear(); DP.clear(); pushList();
+                // 6.7.74：以前这里直接 DT.clear() → 本地歌曲一换页签就变 No items。
+                // 改为和 init/setSource 一致：后台重扫本地再显示。
+                final int token3 = beginListLoading();
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try { scanLocal(); } catch (Throwable ignored) {}
+                        sMain.post(new Runnable() {
+                            @Override public void run() {
+                                endListLoading(token3);
+                                if (sSource != 3 || sTab != 1) return;
+                                sRankPage = currentPage();
+                                setDisplay(sRankPage);
+                                updateControls();
+                                applyState();
+                            }
+                        });
+                    }
+                }).start();
             } else {
                 final int rt = curRecTab(sSource);
                 showTodayList(sSource, rt);
@@ -9640,6 +11500,25 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         } else if (tab == 3) {
             sQueueView = false;
             sFavPlaylistOpen = false;
+            if (sSource == 3) {
+                // 6.7.77：本地源的「收藏」页 = 本地收藏（data/local_fav.txt）的曲目
+                final int token3 = beginListLoading();
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try { scanLocal(); } catch (Throwable ignored) {}
+                        sMain.post(new Runnable() {
+                            @Override public void run() {
+                                endListLoading(token3);
+                                if (sSource != 3 || sTab != 3) return;
+                                showLocalFavPage();
+                                updateControls();
+                                applyState();
+                            }
+                        });
+                    }
+                }).start();
+                return;
+            }
             DT.clear(); DA.clear(); DB.clear(); DP.clear();
             UiShell.setTrackList(new String[0], new String[0], new String[0]);
             UiShell.setPlaylists(sPlaylists.toArray(new String[0]), 0);
@@ -9686,6 +11565,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
      * 可见的推荐页同步加长；请求期间显示骨架/提示，不让列表突然回到第一首。
      */
     private static boolean appendMoreAsync() {
+        if (!sAutoQueueContinue) return false;
         if (sRecExtending) return true;
         if (sPlayRecSrc < 0 || sPlayRecSrc == 3) return false;
         final int src = sPlayRecSrc;
@@ -9726,10 +11606,10 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                             }
                             return;
                         }
-                        // 1) 先把新歌落盘进今日歌单（按身份键，不受当前置顶开关影响）——修「队列有、歌单文件没有」
+                        if (staleQueue || !sAutoQueueContinue) return;
+                        // 1) 先把新歌落盘进今日歌单（按身份键，不受当前置顶开关影响）
                         mergeTodayKey(src, recKey, m, false, recPinForKey);
                         reconcileQueueIntoToday(src, recKey);
-                        if (staleQueue) return;
                         // 2) 追加进播放队列 T（按 locator / 标题去重）
                         int added = 0;
                         for (int i = 0; i < m.t.size(); i++) {
@@ -9782,17 +11662,14 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         } else {
             n = sIndex + 1;
             if (n >= T.size()) {
-                // 推荐列表播完：列表循环/顺序都先尝试续接，不回到第一首。
-                if (sPlayRecSrc >= 0) {
-                    if (appendMoreAsync()) return;
-                    stopPlayerOnly();
-                    return;
-                }
-                // 非推荐列表：列表循环才回卷；顺序模式播完接搜索/推荐。
+                // 6.7.60：列表循环只循环用户当前队列；顺序模式播完即停并保留队列 T。
+                // 不再调用 continueFallbackList() 清空用户队列塞入推荐/搜索列表。
                 if (sPlayMode == 3) {
                     n = 0;
                 } else {
-                    if (continueFallbackList()) return;
+                    if (sAutoQueueContinue && sPlayRecSrc >= 0) {
+                        if (appendMoreAsync()) return;
+                    }
                     stopPlayerOnly();
                     return;
                 }
@@ -10320,6 +12197,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     private static void precacheNextAsync(final int src, final int idx) {
         final int n = sPreCacheN;
         if (n <= 0 || (src != 5 && src != 6)) return;
+        if (sYtStreamBusy) return;   // 6.7.124：本曲还在流式下载 → 不阻塞等待（以前会把新调用困住丢掉）；由数据源 finally 再踢
         if (sPrecacheRunning.get()) return;   // 6.7.54：上一轮预缓存仍在跑就不叠加线程，避免连点几次并发下载挤爆带宽/触发限流
         final ArrayList<String> ids = new ArrayList<>();
         final ArrayList<String> tts = new ArrayList<>();
@@ -10339,56 +12217,168 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         }
         if (ids.isEmpty()) return;
         if (!sPrecacheRunning.compareAndSet(false, true)) return;
+        spDiag("precache start src=" + src + " n=" + ids.size() + " idx=" + idx);   // 6.7.124：看得见预取有没有在跑
         new Thread(new Runnable() { @Override public void run() {
             try {
                 for (int i = 0; i < ids.size(); i++) {
+                    final String id = ids.get(i);
                     try {
-                        final String id = ids.get(i);
+                        // 6.7.120：预缓存回到「预先把下一首下到本地 .m4a」（与数据源用的是同一份文件）；只试 1 次
                         if (src == 6) {
-                            ytStreamFile(id, "yt_" + id);
-                            precacheTouch("yt_" + id);
+                            final String pk6 = "yt_" + id;
+                            if (ytLocalCached(pk6) != null) { spDiag("precache skip(have) " + pk6); }
+                            else if (ytPartExists(pk6)) { spDiag("precache skip(part) " + pk6); }
+                            else {
+                                final String p6 = ytDownloadStream(ytStream(id), pk6);
+                                spDiag("precache ok " + pk6 + " len=" + new File(p6).length());
+                            }
                         } else {
                             final SpYtMatch m = spPickYtMatch(id, tts.get(i), aas.get(i));
-                            ytDownloadStream(ytStream(m.vid), "spv2_" + id + "_" + m.vid);
-                            precacheTouch("spv2_" + id + "_" + m.vid);
+                            final String pk = "spv2_" + id + "_" + m.vid;
+                            if (ytLocalCached(pk) != null) { spDiag("precache skip(have) " + pk); }
+                            else if (ytPartExists(pk)) { spDiag("precache skip(part) " + pk); }
+                            else {
+                                final String p7 = ytDownloadStream(ytStream(m.vid), pk);
+                                spDiag("precache ok " + pk + " len=" + new File(p7).length());
+                            }
                         }
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable t) {
+                        spDiag("precache FAIL id=" + id + " " + t);
+                    }
                 }
             } finally {
+                streamTrim();
                 sPrecacheRunning.set(false);
             }
         }}).start();
     }
 
+    /** 6.7.108：粗判歌词主语言（0 中文 / 1 英文 / 2 日文 / 3 韩文 / 4 俄语 / -1 认不出）。 */
+    /** 6.7.127：base64 → UTF-8 文本（QQ musicu 的歌词字段是 base64）。 */
+    private static String b64dec(String s) {
+        try {
+            if (s == null || s.isEmpty()) return "";
+            return new String(Base64.decode(s, Base64.DEFAULT), "UTF-8");
+        } catch (Throwable t) { return ""; }
+    }
+
+    private static int detectLyricLang(String text) {
+        if (text == null || text.isEmpty()) return -1;
+        int cjk = 0, kana = 0, hangul = 0, cyr = 0, lat = 0;
+        for (int li = 0; li < text.length(); li++) {
+            char c = text.charAt(li);
+            if (c == '[' || c == ']' || c == '<' || c == '>' || c == '\n') continue;
+            if (c >= 0x4E00 && c <= 0x9FFF) cjk++;
+            else if (c >= 0x3040 && c <= 0x30FF) kana++;
+            else if (c >= 0xAC00 && c <= 0xD7AF) hangul++;
+            else if (c >= 0x0400 && c <= 0x04FF) cyr++;
+            else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) lat++;
+        }
+        // 6.7.126：有假名就判日语、有谚文就判韩语。以前是 kana*3>=cjk，汉字多的日语歌
+        // (例如 「だから僕は音楽を辞めた」) 会被当成中文 →
+        // 中文译文被「中译中」规则误杀 → 酷狗/QQ 的翻译就消失了。
+        if (kana > 0) return 2;
+        if (hangul > 0) return 3;
+        if (cyr > 0 && cyr >= lat) return 4;
+        if (cjk > 0 && cjk >= lat) return 0;
+        if (lat > 0) return 1;
+        return -1;
+    }
+
+    /** 6.7.108：译文过滤。
+     *  用户实测报的两个问题：
+     *   1) 目标语言中文时，中文歌词还是“中译中”多显示一行；
+     *   2) 音源自带的译文不是目标语言时，也照样显示。
+     *  这里统一拦：译文语言 != 目标语言 → 丢；译文与原文同语言 → 丢。 */
+    private static String filterTransByLang(String mainRaw, String transRaw) {
+        if (transRaw == null || transRaw.isEmpty()) return transRaw;
+        final int want = Math.max(0, Math.min(4, sTransLang));
+        final int tl = detectLyricLang(transRaw);
+        if (tl >= 0 && tl != want) { favLog("transDrop lang!=want tl=" + tl + " want=" + want); return ""; }
+        final int ml = detectLyricLang(mainRaw);
+        if (ml >= 0 && ml == tl) { favLog("transDrop sameLang ml=" + ml + " tl=" + tl); return ""; }
+        return transRaw;
+    }
+
+    /** 6.7.113：解析 LRC 的 [mm:ss.xx] / [mm:ss:xx] / [hh:mm:ss.xx] 时间标签；失败返回 -1。 */
+    private static long parseLrcTag(String tag) {
+        if (tag == null) return -1L;
+        final String t = tag.trim().replace('：', ':');
+        if (t.isEmpty()) return -1L;
+        final String[] p = t.split(":");
+        if (p.length < 2) return -1L;
+        try {
+            long h = 0L, m;
+            String secPart;
+            if (p.length >= 4) {
+                h = Long.parseLong(p[0].trim());
+                m = Long.parseLong(p[1].trim());
+                secPart = p[2].trim() + "." + p[3].trim();
+            } else if (p.length == 3) {
+                final String last = p[p.length - 1].trim();
+                if (last.length() <= 2) {
+                    // mm:ss:cs（中文歌曲常见）
+                    m = Long.parseLong(p[0].trim());
+                    secPart = p[1].trim() + "." + last;
+                } else {
+                    // hh:mm:ss
+                    h = Long.parseLong(p[0].trim());
+                    m = Long.parseLong(p[1].trim());
+                    secPart = last;
+                }
+            } else {
+                m = Long.parseLong(p[0].trim());
+                secPart = p[1].trim();
+            }
+            final double sec = Double.parseDouble(secPart);
+            return h * 3600000L + m * 60000L + Math.round(sec * 1000.0);
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
     private static void applyLrc(String raw, String transRaw, String romaRaw) {
         sLyrPlain = false;
+        transRaw = filterTransByLang(raw, transRaw);   // 6.7.108
         if (raw != null && raw.indexOf("]<") >= 0) { applyEnhanced(raw, transRaw, romaRaw); return; }
         String[] lines = new String[0];
         long[] times = new long[0];
         if (raw != null && !raw.isEmpty()) {
             TreeMap<Long, String> map = new TreeMap<>();
+            long offsetMs = 0L;   // 6.7.113：支持 [offset:±N] 全局时间偏移
             for (String line : raw.split("\\n")) {
-                long t = -1;
+                final ArrayList<Long> times2 = new ArrayList<Long>();
                 int pos = 0;
                 while (pos < line.length() && line.charAt(pos) == '[') {
-                    int end = line.indexOf(']', pos);
+                    final int end = line.indexOf(']', pos);
                     if (end < 0) break;
-                    String tag = line.substring(pos + 1, end).trim();
-                    int colon = tag.indexOf(':');
-                    if (colon > 0 && colon + 1 < tag.length()
-                            && Character.isDigit(tag.charAt(colon + 1))) {
+                    final String tag = line.substring(pos + 1, end).trim();
+                    if (tag.length() > 6 && tag.toLowerCase().startsWith("offset:")) {
                         try {
-                            String[] mm = tag.split(":");
-                            long ms = Long.parseLong(mm[0].trim()) * 60000L;
-                            ms += Math.round(Double.parseDouble(mm[1].trim()) * 1000.0);
-                            t = ms;
+                            offsetMs = Long.parseLong(tag.substring(7).replace("+", "").trim());
                         } catch (Throwable ignored) {}
+                    } else {
+                        final long ms = parseLrcTag(tag);
+                        // 6.7.113：一行多个时间戳（副歌重复行）都要收，以前只保留最后一个
+                        if (ms >= 0L) times2.add(ms);
                     }
                     pos = end + 1;
                 }
-                String text = pos < line.length() ? line.substring(pos).trim() : "";
+                final String text = pos < line.length() ? line.substring(pos).trim() : "";
                 // 6.5.99：过滤歌词头部的制作信息行（作词/作曲/编曲/制作人/发行/混音…）
-                if (t >= 0 && !text.isEmpty() && !lyricMeta(text)) map.put(t, text);
+                if (times2.isEmpty() || text.isEmpty() || lyricMeta(text)) continue;
+                for (int ti = 0; ti < times2.size(); ++ti) {
+                    map.put(times2.get(ti), text);
+                }
+            }
+            if (offsetMs != 0L && !map.isEmpty()) {
+                // LRC 约定：正 offset 表示歌词提前显示（时间减 offset）
+                final TreeMap<Long, String> adj = new TreeMap<>();
+                for (Map.Entry<Long, String> e : map.entrySet()) {
+                    final long t2 = e.getKey() - offsetMs;
+                    adj.put(t2 < 0L ? 0L : t2, e.getValue());
+                }
+                map = adj;
             }
             if (map.isEmpty()) {
                 // 6.5.87：纯文本歌词 —— 一行一行按总时长均分时间轴，否则整首会被当成「没歌词」
@@ -11023,7 +13013,8 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 }
             }
             if (texts.isEmpty()) return "";
-            if (cjk > letters) return "";   // 中文歌不翻
+            final int tlIdx = Math.max(0, Math.min(TRANS_LANG_CODES.length - 1, sTransLang));
+            if (tlIdx == 0 && cjk > letters) return "";   // 目标是中文且原文已是中文 → 不翻
             final StringBuilder joined = new StringBuilder();
             for (int i = 0; i < texts.size(); i++) {
                 if (i > 0) joined.append('\n');
@@ -11031,7 +13022,8 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             }
             String q = joined.toString();
             if (q.length() > 4000) q = q.substring(0, 4000);
-            final String url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q="
+            final String url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl="
+                    + TRANS_LANG_CODES[tlIdx] + "&dt=t&q="
                     + java.net.URLEncoder.encode(q, "UTF-8");
             final String raw = http("GET", url, "User-Agent: " + ua(), null);
             // 响应：[[["译文","原文",null,null,10], ...], ...]
@@ -11075,6 +13067,46 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     private static LyricData lyricFor(int src, String id, String title, String artist) throws Exception {
         if (src == 0 || src == 1) return kgLyric(id, title, artist);
         if (src == 4) {
+            // 6.7.127：旧的 fcg_query_lyric_new 对英文歌也不回 trans（实测 15 条全是 trans=""），
+            //  改走 musicu 的 GetPlayLyricInfo（带 trans=1）——它回 lyric/trans/roma（都是 base64）。
+            try {
+                final JSONObject pm = new JSONObject();
+                pm.put("songMID", id);
+                pm.put("songID", 0);
+                pm.put("ct", 19);
+                pm.put("cv", 1859);
+                pm.put("trans", 1);
+                pm.put("crypt", 0);
+                pm.put("lrc_t", 0);
+                pm.put("qrc", 0);
+                final JSONObject rq = new JSONObject();
+                rq.put("module", "music.musichallSong.PlayLyricInfo");
+                rq.put("method", "GetPlayLyricInfo");
+                rq.put("param", pm);
+                final JSONObject comm = new JSONObject();
+                comm.put("ct", 19);
+                comm.put("cv", 1859);
+                comm.put("uin", "0");
+                final JSONObject body = new JSONObject();
+                body.put("comm", comm);
+                body.put("req", rq);
+                final JSONObject jr = new JSONObject(http("POST",
+                        "https://u.y.qq.com/cgi-bin/musicu.fcg", qqH(), body.toString()));
+                final JSONObject r1 = jr.optJSONObject("req");
+                final JSONObject d1 = r1 == null ? null : r1.optJSONObject("data");
+                if (d1 != null) {
+                    final String ly = b64dec(d1.optString("lyric"));
+                    if (!ly.isEmpty()) {
+                        final String tr = b64dec(d1.optString("trans"));
+                        final String ro = b64dec(d1.optString("roma"));
+                        favLog("qqLyric musicu id=" + id + " lyric=" + ly.length()
+                                + " trans=" + tr.length() + " roma=" + ro.length());
+                        return new LyricData(ly, tr, ro);
+                    }
+                }
+                favLog("qqLyric musicu empty id=" + id);
+            } catch (Throwable t) { favLog("qqLyric musicu EX " + t); }
+            // 回退：旧接口（没翻译，但至少有歌词）
             JSONObject j = new JSONObject(http("GET", "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=" + id + "&format=json&nobase64=1&g_tk=5381",
                     qqH() + "\\nReferer: https://y.qq.com/portal/player.html", null));
             return new LyricData(j.optString("lyric"), j.optString("trans"), j.optString("roma"));
@@ -11128,6 +13160,9 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     else {
                         LyricData d = lyricFor(src, id, title, artist);
                         raw = d.main; trans = d.trans; roma = d.roma;
+                        favLog("lyricGet src=" + src + " id=" + id + " main=" + (raw == null ? 0 : raw.length())
+                                + " trans=" + (trans == null ? 0 : trans.length())
+                                + " roma=" + (roma == null ? 0 : roma.length()));
                     }
                 } catch (Throwable ignored) {}
                 final String text = raw;
@@ -11177,7 +13212,30 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             sLyrIdx = -1;
         }
         final long pos3d = sPos - (-500L + sDelay * 10L);
-        if (sLyrPlain || sIndex < 0 || sLyrS.length == 0) {
+        if (sLyrPlain && sLyrS.length > 0) {
+            // 纯文本歌词无逐句时间轴：按歌曲总时长在行之间平均推进（最少每行 3 秒），保证 3D 歌词能显示
+            final int n = sLyrS.length;
+            final long dur = sDur > 0 ? sDur : Math.max(30000L, n * 3500L);
+            final long step = Math.max(3000L, dur / n);
+            int pi = (int) Math.max(0L, Math.min((long)(n - 1), pos3d / step));
+            if (pi != sLyrIdx) {
+                sLyrIdx = pi;
+                try {
+                    World.setWorldCharStarts(new long[0]);
+                    final StringBuilder wt = new StringBuilder(sLyrS[pi] == null ? "" : sLyrS[pi]);
+                    if ((sWorldMask & (1 << 18)) != 0 && pi < sLyrTr.length && sLyrTr[pi] != null && !sLyrTr[pi].isEmpty()) {
+                        wt.append('\n').append(sLyrTr[pi]);
+                    }
+                    if ((sWorldMask & (1 << 19)) != 0 && pi < sLyrRo.length && sLyrRo[pi] != null && !sLyrRo[pi].isEmpty()) {
+                        wt.append('\n').append(sLyrRo[pi]);
+                    }
+                    World.setWorldText(wt.toString(), pos3d, pos3d + step);
+                } catch (Throwable ignored) {}
+            }
+            try { World.setWorldPos(pos3d); } catch (Throwable ignored) {}
+            return;
+        }
+        if (sIndex < 0 || sLyrS.length == 0) {
             if (sLyrIdx != -1) {
                 sLyrIdx = -1;
                 try { World.setWorldCharStarts(new long[0]); World.setWorldText("", 0, 0); } catch (Throwable ignored) {}
@@ -11656,7 +13714,11 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             if ("qq".equals(provider)) sQQCookie = cookie;
             else if ("netease".equals(provider)) sNECookie = cookie;
             else if ("spotify".equals(provider)) sSPCookie = cookie;
-            else if ("youtube".equals(provider)) sYTCookie = cookie;
+            else if ("youtube".equals(provider)) {
+                sYTCookie = cookie;
+                // 6.7.60：登录/换号后清掉匿名 visitorData 与旧 PO token，保证新 visitor 与 GVS/player token 绑定一致
+                clearYtSessionCache();
+            }
             try {
                 if (sPrefs != null) {
                     sPrefs.edit().putString(
@@ -11674,6 +13736,320 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         } else {
             UiShell.setQr(null, 0, "登录已取消");
         }
+    }
+
+    /** 6.7.58：Google/Spotify 网页登录 UA：去掉 WebView 标识（; wv）和 Version/4.0，避免 Google 拒绝嵌入式 WebView。 */
+    private static String cleanWebLoginUa() {
+        String ua = WebSettings.getDefaultUserAgent(sActivity);
+        if (ua == null || ua.isEmpty()) ua = ua();
+        ua = ua.replace("; wv", "");
+        ua = ua.replaceAll("Version/[0-9]+\\.[0-9]+\\s*", "");
+        return ua;
+    }
+
+    /** 6.7.58：屏蔽 Android WebView 自动附加的 X-Requested-With（Google 登录风控会拦截）。 */
+    private static void blockRequestedWithHeader(WebSettings st) {
+        try {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(
+                        st, java.util.Collections.<String>emptySet());
+            }
+        } catch (Throwable t) {
+            try { spDiag("block XRW fail " + t); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void cmAcceptThirdParty(WebView w) {
+        try {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
+        } catch (Throwable ignored) {}
+    }
+
+    /** 6.7.58：登录弹窗 URL 拦截：intent:// 尝试 fallback 链接；market:// / play.google.com / 其它非 http(s) 直接拦掉留在网页。 */
+    private static boolean loginInterceptUrl(WebView view, android.net.Uri uri) {
+        if (uri == null) return false;
+        final String scheme = uri.getScheme() == null ? "" : uri.getScheme();
+        final String s = uri.toString();
+        if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+            // Google 登录成功后常跳到 Google Play 商店页而不回 music.youtube.com：拉回继续 URL
+            if (s.startsWith("https://play.google.com/") && view != null && "youtube".equals(sLoginProvider)) {
+                view.loadUrl("https://music.youtube.com");
+                return true;
+            }
+            return false;
+        }
+        if ("intent".equalsIgnoreCase(scheme)) {
+            try {
+                String fb = uri.getQueryParameter("browser_fallback_url");
+                if (fb != null && (fb.startsWith("https://") || fb.startsWith("http://")) && view != null) {
+                    view.loadUrl(fb);
+                    return true;
+                }
+            } catch (Throwable ignored) {}
+        }
+        spDiag("block scheme url=" + s);
+        return true;
+    }
+
+    /** 6.7.106：YouTube 人机校验（“Sign in to confirm you're not a bot”）。
+     *  用户拍板：不靠换 client / 换 IP 撞运气，直接开 WebView 到那个视频的 watch 页，
+     *  用现有登录态手动过校验；完成后把 WebView 里的 cookie 写回账号库、
+     *  清掉 pot / visitor / sts，再自动重试当前曲目。 */
+    /** 6.7.107：Spotify 人机校验——同样开 WebView 到 open.spotify.com，
+     *  用现有登录态过一次，点「完成」后把 cookie 写回账号库并重试。 */
+    private static void openSpAuth() {
+        if (sLoginRoot != null) { toast("已有窗口打开"); return; }
+        sLoginProvider = "spotify";
+        sLoginSrc = 5;
+        sLoginDomain = "https://accounts.spotify.com";
+        final FrameLayout root = new FrameLayout(sActivity);
+        root.setBackgroundColor(Color.argb(235, 0, 0, 0));
+        final WebView web = new WebView(sActivity);
+        web.setBackgroundColor(Color.WHITE);
+        final WebSettings st = web.getSettings();
+        st.setJavaScriptEnabled(true);
+        st.setDomStorageEnabled(true);
+        st.setUserAgentString(cleanWebLoginUa());
+        blockRequestedWithHeader(st);
+        cmAcceptThirdParty(web);
+        st.setSupportMultipleWindows(true);
+        st.setJavaScriptCanOpenWindowsAutomatically(true);
+        web.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest req) {
+                return req != null && loginInterceptUrl(view, req.getUrl());
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return loginInterceptUrl(view, url == null ? null : android.net.Uri.parse(url));
+            }
+        });
+        root.addView(web, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        final TextView done = new TextView(sActivity);
+        done.setText("完成");
+        done.setTextColor(Color.WHITE);
+        done.setBackgroundColor(Color.argb(200, 30, 30, 30));
+        done.setPadding(28, 14, 28, 14);
+        done.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { finishSpAuth(); }
+        });
+        final FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START);
+        dlp.topMargin = 24;
+        dlp.leftMargin = 24;
+        root.addView(done, dlp);
+        final View content = sActivity.findViewById(android.R.id.content);
+        if (!(content instanceof ViewGroup)) { web.destroy(); return; }
+        ((ViewGroup) content).addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        sLoginRoot = root;
+        sLoginWeb = web;
+        final CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        try {
+            final Method m = CookieManager.class.getMethod("setAcceptThirdPartyCookies", WebView.class, boolean.class);
+            m.invoke(cm, web, true);
+        } catch (Throwable ignored) {}
+        spDiag("spauth open");
+        // 6.7.111：开 open.spotify.com 会直接屏“播放已禁用”（网页播放器要 Widevine，WebView 没有），
+        // 改开账号域 accounts.spotify.com：同样下 sp_dc 等 cookie，且不会碰 DRM 拒绝页。
+        web.loadUrl("https://accounts.spotify.com/");
+        toast("打开后直接点左上角「完成」");
+    }
+
+    private static void finishSpAuth() {
+        final java.util.LinkedHashMap<String, String> merged = new java.util.LinkedHashMap<>();
+        for (String u : new String[]{"https://open.spotify.com", "https://accounts.spotify.com"}) {
+            String c = null;
+            try { c = CookieManager.getInstance().getCookie(u); } catch (Throwable ignored) {}
+            if (c == null || c.isEmpty()) continue;
+            for (String part : c.split(";")) {
+                final int k = part.indexOf('=');
+                if (k <= 0) continue;
+                final String nm = part.substring(0, k).trim();
+                String val = part.substring(k + 1).trim();
+                if (val.length() >= 2 && val.charAt(0) == '"' && val.charAt(val.length() - 1) == '"') {
+                    final String unq = val.substring(1, val.length() - 1);
+                    if (!unq.isEmpty()) val = unq;
+                }
+                if (!merged.containsKey(nm)) merged.put(nm, val);
+            }
+        }
+        final StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : merged.entrySet()) {
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        final String ck = sb.toString();
+        try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
+        final WebView web = sLoginWeb;
+        final FrameLayout root = sLoginRoot;
+        sLoginWeb = null;
+        sLoginRoot = null;
+        if (root != null) {
+            try {
+                final ViewGroup p = (ViewGroup) root.getParent();
+                if (p != null) p.removeView(root);
+            } catch (Throwable ignored) {}
+        }
+        if (web != null) { try { web.destroy(); } catch (Throwable ignored) {} }
+        if (!ck.isEmpty()) {
+            sSPCookie = ck;
+            try { if (sPrefs != null) sPrefs.edit().putString("sp_cookie", ck).apply(); } catch (Throwable ignored) {}
+        }
+        sLoginProvider = "";
+        sLoginSrc = -1;
+        sLoginDomain = "";
+        // 6.7.116：Spotify 认证完成后还要做两件 Spotify 专属的事——
+        //  1) 作废缓存的 Spotify token（否则 spToken() 还会用旧 sp_dc 换出来的 token）
+        //  2) 清 YouTube 会话缓存：Spotify 的音频源是 YouTube（spPickYtMatch → ytStream），
+        //     人机校验是在 YouTube 那侧，认证完不清 pot/visitor 依旧会 LOGIN_REQUIRED。
+        sSpToken = "";
+        sSpTokenExp = 0L;
+        sSpTokenAnon = false;
+        clearYtSessionCache();
+        spDiag("spauth done cookieLen=" + ck.length() + " spToken+ytSession cleared -> retry");
+        toast("已刷新 Spotify 会话，重试播放");
+        try {
+            final int idx = sIndex;
+            if (idx >= 0 && idx < P.size()) {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try { Thread.sleep(400); } catch (Throwable ignored) {}
+                        sMain.post(new Runnable() {
+                            @Override public void run() { playIndex(idx); }
+                        });
+                    }
+                }).start();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void openYtAuth() {
+        if (sLoginRoot != null) { toast("已有窗口打开"); return; }
+        sLoginProvider = "youtube";
+        sLoginSrc = 6;
+        sLoginDomain = "https://www.youtube.com";
+        final FrameLayout root = new FrameLayout(sActivity);
+        root.setBackgroundColor(Color.argb(235, 0, 0, 0));
+        final WebView web = new WebView(sActivity);
+        web.setBackgroundColor(Color.WHITE);
+        final WebSettings st = web.getSettings();
+        st.setJavaScriptEnabled(true);
+        st.setDomStorageEnabled(true);
+        st.setUserAgentString(cleanWebLoginUa());
+        blockRequestedWithHeader(st);
+        cmAcceptThirdParty(web);
+        st.setSupportMultipleWindows(true);
+        st.setJavaScriptCanOpenWindowsAutomatically(true);
+        web.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest req) {
+                return req != null && loginInterceptUrl(view, req.getUrl());
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return loginInterceptUrl(view, url == null ? null : android.net.Uri.parse(url));
+            }
+        });
+        root.addView(web, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        final TextView done = new TextView(sActivity);
+        done.setText("完成");
+        done.setTextColor(Color.WHITE);
+        done.setBackgroundColor(Color.argb(200, 30, 30, 30));
+        done.setPadding(28, 14, 28, 14);
+        done.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { finishYtAuth(); }
+        });
+        final FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START);
+        dlp.topMargin = 24;
+        dlp.leftMargin = 24;
+        root.addView(done, dlp);
+        final View content = sActivity.findViewById(android.R.id.content);
+        if (!(content instanceof ViewGroup)) { web.destroy(); return; }
+        ((ViewGroup) content).addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        sLoginRoot = root;
+        sLoginWeb = web;
+        final CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        try {
+            final Method m = CookieManager.class.getMethod("setAcceptThirdPartyCookies", WebView.class, boolean.class);
+            m.invoke(cm, web, true);
+        } catch (Throwable ignored) {}
+        final String vid = (sYtLastVid == null) ? "" : sYtLastVid;
+        spDiag("ytauth open vid=" + vid);
+        web.loadUrl(vid.isEmpty() ? "https://www.youtube.com"
+                : ("https://www.youtube.com/watch?v=" + vid));
+        toast("若页不出现校验，点一下视频播放；完成后点左上角「完成」");
+    }
+
+    private static void finishYtAuth() {
+        final java.util.LinkedHashMap<String, String> merged = new java.util.LinkedHashMap<>();
+        for (String u : new String[]{"https://music.youtube.com", "https://www.youtube.com"}) {
+            String c = null;
+            try { c = CookieManager.getInstance().getCookie(u); } catch (Throwable ignored) {}
+            if (c == null || c.isEmpty()) continue;
+            for (String part : c.split(";")) {
+                final int k = part.indexOf('=');
+                if (k <= 0) continue;
+                final String nm = part.substring(0, k).trim();
+                String val = part.substring(k + 1).trim();
+                if (val.length() >= 2 && val.charAt(0) == '"' && val.charAt(val.length() - 1) == '"') {
+                    final String unq = val.substring(1, val.length() - 1);
+                    if (!unq.isEmpty()) val = unq;
+                }
+                if (!merged.containsKey(nm)) merged.put(nm, val);
+            }
+        }
+        final StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : merged.entrySet()) {
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        final String ck = sb.toString();
+        try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
+        final WebView web = sLoginWeb;
+        final FrameLayout root = sLoginRoot;
+        sLoginWeb = null;
+        sLoginRoot = null;
+        if (root != null) {
+            try {
+                final ViewGroup p = (ViewGroup) root.getParent();
+                if (p != null) p.removeView(root);
+            } catch (Throwable ignored) {}
+        }
+        if (web != null) { try { web.destroy(); } catch (Throwable ignored) {} }
+        if (!ck.isEmpty()) {
+            sYTCookie = ck;
+            try { if (sPrefs != null) sPrefs.edit().putString("yt_cookie", ck).apply(); } catch (Throwable ignored) {}
+        }
+        clearYtSessionCache();
+        sYtPotVd = "";
+        sYtPotVdTime = 0L;
+        sYtSts = 0;
+        sLoginProvider = "";
+        sLoginSrc = -1;
+        sLoginDomain = "";
+        spDiag("ytauth done cookieLen=" + ck.length() + " -> retry");
+        toast("已刷新 YouTube 会话，重试播放");
+        try {
+            final int idx = sIndex;
+            if (idx >= 0 && idx < P.size()) {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try { Thread.sleep(400); } catch (Throwable ignored) {}
+                        sMain.post(new Runnable() {
+                            @Override public void run() { playIndex(idx); }
+                        });
+                    }
+                }).start();
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static void openLogin(final String provider) {
@@ -11701,8 +14077,9 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         // 6.5.34：前 10 版把 WebView 伪装成桌面 Chrome 反而被 Google 判「不安全」；
         // 参考 Metrolist/SimpMusic（都用默认 WebView UA 走 accounts.google.com 登录），
         // 这里回退成默认 UA、不再注入任何伪装 JS，并打开多窗口（Google 登录会开弹窗）。
-        st.setUserAgentString(gLogin
-                ? WebSettings.getDefaultUserAgent(sActivity) : ua());
+        st.setUserAgentString(gLogin ? cleanWebLoginUa() : ua());
+        if (gLogin) blockRequestedWithHeader(st);
+        cmAcceptThirdParty(web);
         st.setSupportMultipleWindows(gLogin);
         st.setJavaScriptCanOpenWindowsAutomatically(gLogin);
         web.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
@@ -11740,6 +14117,14 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 }
                 return null;
             }
+            @Override public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest req) {
+                if (gLogin && req != null) return loginInterceptUrl(view, req.getUrl());
+                return false;
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                if (gLogin) return loginInterceptUrl(view, url == null ? null : android.net.Uri.parse(url));
+                return false;
+            }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap fav) {
                 super.onPageStarted(view, url, fav);
                 if (spSpoof) spoofDesktop(view);
@@ -11758,7 +14143,9 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                                 });
                     } catch (Throwable ignored) {}
                 }
-                view.loadUrl("javascript:(function(){try{window.open=function(u){location.href=u;return null;};}catch(e){}try{var a=document.querySelectorAll('a[target=_blank]');for(var i=0;i<a.length;i++)a[i].target='_self';}catch(e){}})()");
+                if (!gLogin) {
+                    view.loadUrl("javascript:(function(){try{window.open=function(u){location.href=u;return null;};}catch(e){}try{var a=document.querySelectorAll('a[target=_blank]');for(var i=0;i<a.length;i++)a[i].target='_self';}catch(e){}})()");
+                }
             }
         });
         if (gLogin) {
@@ -11771,10 +14158,19 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                         final WebSettings ps = pop.getSettings();
                         ps.setJavaScriptEnabled(true);
                         ps.setDomStorageEnabled(true);
-                        ps.setUserAgentString(WebSettings.getDefaultUserAgent(sActivity));
+                        ps.setUserAgentString(cleanWebLoginUa());
+                        blockRequestedWithHeader(ps);
                         ps.setSupportMultipleWindows(true);
                         ps.setJavaScriptCanOpenWindowsAutomatically(true);
-                        pop.setWebViewClient(new WebViewClient());
+                        cmAcceptThirdParty(pop);
+                        pop.setWebViewClient(new WebViewClient() {
+                            @Override public boolean shouldOverrideUrlLoading(WebView v, android.webkit.WebResourceRequest r) {
+                                return r != null && loginInterceptUrl(v, r.getUrl());
+                            }
+                            @Override public boolean shouldOverrideUrlLoading(WebView v, String u) {
+                                return loginInterceptUrl(v, u == null ? null : android.net.Uri.parse(u));
+                            }
+                        });
                         pop.setLayoutParams(new FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -11789,6 +14185,13 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                         spDiag("POPUP fail " + t);
                         return false;
                     }
+                }
+                @Override public void onCloseWindow(WebView window) {
+                    try {
+                        ViewGroup p = (ViewGroup) window.getParent();
+                        if (p != null) p.removeView(window);
+                        window.destroy();
+                    } catch (Throwable ignored) {}
                 }
             });
         }
@@ -11824,46 +14227,73 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         } catch (Throwable ignored) {}
         // 6.5.52：登录窗开之前清掉 WebView 里旧 cookie。
         // 不然“重新登录/换号”时轮询立即就看到上次的 sp_dc / SAPISID，窗口一闪就说“已登录”，根本进不了网页登录。
-        try {
-            CookieManager.getInstance().removeAllCookies(null);
-            CookieManager.getInstance().flush();
-        } catch (Throwable ignored) {}
-        web.loadUrl("qq".equals(provider) ? "https://y.qq.com/n/ryqq_v2/profile"
-                : "spotify".equals(provider) ? "https://accounts.spotify.com/zh-CN/login"
+        final String startUrl = "qq".equals(provider) ? "https://y.qq.com/n/ryqq_v2/profile"
+                : "spotify".equals(provider) ? "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
                 : "youtube".equals(provider)
                 ? "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com"
-                : "https://music.163.com/#/login");
+                : "https://music.163.com/#/login";
+        try {
+            CookieManager.getInstance().removeAllCookies(new android.webkit.ValueCallback<Boolean>() {
+                @Override public void onReceiveValue(Boolean cleared) {
+                    try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
+                    if (sLoginWeb == web) {
+                        web.loadUrl(startUrl);
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
+            web.loadUrl(startUrl);
+        }
         sLoginPoll = new Runnable() {
             @Override public void run() {
                 if (sLoginWeb == null) return;
-                StringBuilder all = new StringBuilder();
-                String[] urls = "qq".equals(sLoginProvider)
-                        ? new String[]{"https://y.qq.com", "https://qq.com", "https://graph.qq.com", "https://ptlogin2.qq.com"}
-                        : "spotify".equals(sLoginProvider)
-                        ? new String[]{"https://open.spotify.com", "https://accounts.spotify.com", "https://www.spotify.com"}
-                        // 6.5.50：YouTube 只认 music.youtube.com / www.youtube.com 的 cookie。
-                        // 之前把 accounts.google.com/google.com 也算进去→上一步 Spotify 的 Google 登录
-                        // 已经写下了 SAPISID，一打开页面 poll 立刻命中 → 闪一下就关窗“已登录”。
-                        : "youtube".equals(sLoginProvider)
-                        ? new String[]{"https://music.youtube.com", "https://www.youtube.com"}
-                        : new String[]{"https://music.163.com", "https://m.music.163.com"};
-                for (String u : urls) {
+                java.util.LinkedHashMap<String, String> merged = new java.util.LinkedHashMap<>();
+                String curUrl = sLoginWeb != null ? sLoginWeb.getUrl() : null;
+                java.util.ArrayList<String> urlList = new java.util.ArrayList<>();
+                if ("qq".equals(sLoginProvider)) {
+                    java.util.Collections.addAll(urlList, "https://y.qq.com", "https://qq.com", "https://graph.qq.com", "https://ptlogin2.qq.com");
+                } else if ("spotify".equals(sLoginProvider)) {
+                    java.util.Collections.addAll(urlList, "https://open.spotify.com", "https://accounts.spotify.com", "https://www.spotify.com", "https://spotify.com");
+                } else if ("youtube".equals(sLoginProvider)) {
+                    java.util.Collections.addAll(urlList, "https://music.youtube.com", "https://www.youtube.com");
+                } else {
+                    java.util.Collections.addAll(urlList, "https://music.163.com", "https://m.music.163.com");
+                }
+                if (curUrl != null && curUrl.startsWith("https://")
+                        && (curUrl.contains("youtube.com") || curUrl.contains("spotify.com") || curUrl.contains("qq.com") || curUrl.contains("163.com"))) {
+                    urlList.add(curUrl);
+                }
+                for (String u : urlList) {
                     String c = CookieManager.getInstance().getCookie(u);
-                    if (c != null && !c.isEmpty()) {
-                        if (all.length() > 0) all.append("; ");
-                        all.append(c);
+                    if (c == null || c.isEmpty()) continue;
+                    for (String part : c.split(";")) {
+                        int k = part.indexOf('=');
+                        if (k <= 0) continue;
+                        String nm = part.substring(0, k).trim();
+                        String val = part.substring(k + 1).trim();
+                        // 同值优先保留非引号版本（CookieManager 有时给值加双引号，请求头里会导致鉴权失败）
+                        if (val.length() >= 2 && val.charAt(0) == '"' && val.charAt(val.length() - 1) == '"') {
+                            String unq = val.substring(1, val.length() - 1);
+                            if (!unq.isEmpty()) val = unq;
+                        }
+                        if (!merged.containsKey(nm)) merged.put(nm, val);
                     }
                 }
-                String ck = all.toString();
+                StringBuilder sbCk = new StringBuilder();
+                for (java.util.Map.Entry<String, String> e : merged.entrySet()) {
+                    if (sbCk.length() > 0) sbCk.append("; ");
+                    sbCk.append(e.getKey()).append('=').append(e.getValue());
+                }
+                String ck = sbCk.toString();
                 boolean ok = "qq".equals(sLoginProvider)
-                        ? (ck.contains("qm_keyst=") || ck.contains("qqmusic_key="))
-                        : "spotify".equals(sLoginProvider) ? ck.contains("sp_dc=")
+                        ? (ckGet(ck, "qm_keyst").length() > 0 || ckGet(ck, "qqmusic_key").length() > 0)
+                        : "spotify".equals(sLoginProvider) ? ckGet(ck, "sp_dc").length() > 0
                         : "youtube".equals(sLoginProvider)
-                        ? ((sLoginWeb != null && sLoginWeb.getUrl() != null
-                                && sLoginWeb.getUrl().contains("music.youtube.com"))
-                            && (ck.contains("SAPISID=") || ck.contains("__Secure-3PSID=")))
-                        // 6.5.50：还要求登录窗当前 URL 已经在 music.youtube.com（真的走完 Google 登录）。
-                        : ck.contains("MUSIC_U=");
+                        ? ((ckGet(ck, "SAPISID").length() > 0 || ckGet(ck, "__Secure-3PAPISID").length() > 0)
+                           && (ckGet(ck, "__Secure-3PSID").length() > 0 || ckGet(ck, "LOGIN_INFO").length() > 0)
+                           && curUrl != null && curUrl.contains("youtube.com"))
+                        : ckGet(ck, "MUSIC_U").length() > 0;
                 if (ok) {
                     finishLogin(true, ck);
                 } else if ("qq".equals(sLoginProvider) && !sLoginExchanging
@@ -11891,6 +14321,18 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             }
         };
         sMain.postDelayed(sLoginPoll, 700);
+    }
+
+    /** 6.7.63：低端 Android 10（Redmi 9 / M2004J19*）用 safe render mode，减自定义渲染批次。 */
+    private static final boolean sLowEndRender = detectLowEndRender();
+    private static boolean detectLowEndRender() {
+        try {
+            final String model = android.os.Build.MODEL == null ? "" : android.os.Build.MODEL.toUpperCase(java.util.Locale.ROOT);
+            return android.os.Build.VERSION.SDK_INT <= 29
+                    && (model.contains("REDMI 9") || model.contains("M2004J19"));
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static void applyWorld() {
@@ -11921,7 +14363,11 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         // 跑动后退的总开关在 mask bit10；关闭时必须真的把强度写成 0，
         // 否则滑条保留的百分比会继续让歌词后移。
         World.setWorldAdaptiveStrength((sWorldMask & (1 << 10)) != 0 ? sAdapt / 100f : 0f);
+        try { World.setWorldSafeMode(sLowEndRender); } catch (Throwable ignored) {}
         World.setWorldPopPreset(sPopPreset);
+        World.setWorldGrad(sWorldGrad);   // 6.7.103
+        World.setWorldSparkle((sWorldMask & (1 << 20)) != 0);   // 6.7.105
+        World.setWorldRgbSplit((sWorldMask & (1 << 21)) != 0);  // 6.7.105
         World.setWorldExitPreset(sExitPreset);
         UiShell.setWorld(sWorldMask, sDist, sLift, sPx, sAdapt, sDelay, sGlow, sGround, sWorldColor);
         UiShell.setWorldAnimations(sPopPreset, sExitPreset);
@@ -11957,9 +14403,14 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             case "glowstr": sGlow = clampPct(val); break;
             case "color": sWorldColor = Math.max(0, Math.min(WORLD_COLORS.length - 1, val)); break;
             case "poppreset":
-                sPopPreset = Math.max(0, Math.min(2, val));
+                sPopPreset = Math.max(0, Math.min(9, val));   // 6.7.103：0..2 旧 / 3..9 新动效
                 setWorldBit(9, true);
                 break;
+            case "grad":
+                sWorldGrad = Math.max(0, Math.min(3, val));
+                break;
+            case "sparkle": setWorldBit(20, val != 0); break;   // 6.7.105
+            case "split": setWorldBit(21, val != 0); break;     // 6.7.105
             case "exitpreset": sExitPreset = Math.max(0, Math.min(4, val)); break;
             default: return;
         }
@@ -11969,6 +14420,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
 
     public static void onAction(String action) {
         if (action == null || action.isEmpty()) return;
+        try { actionLog("[action] " + action); } catch (Throwable ignored) {}
         String n = action, v = "";
         int eq = action.indexOf('=');
         if (eq > 0) { n = action.substring(0, eq); v = action.substring(eq + 1); }
@@ -11979,9 +14431,8 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 } else if (sPlayer == null && sIndex >= 0) {
                     playIndex(sIndex);
                 } else if (sPlayer == null && sIndex < 0) {
-                    if (sQueueView && !T.isEmpty()) playIndex(0);
+                    if (!T.isEmpty()) playIndex(0);
                     else if (!DP.isEmpty()) playDisplay(0);
-                    else if (!T.isEmpty()) playIndex(0);
                 }
             } else if ("pause".equals(n)) {
                 if (sPlayer != null && sPlayMode >= 0 && sPlaying) {
@@ -12073,6 +14524,12 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             else if ("upload.toggle".equals(n)) { sUpload = "1".equals(v); UiShell.setMineToggles(sReverb, sUpload, sMiniOff); }
             else if ("mini.toggle".equals(n)) { sMiniOff = "1".equals(v); UiShell.setMineToggles(sReverb, sUpload, sMiniOff); }
             else if ("minicover.toggle".equals(n)) { sMiniCover = "1".equals(v); UiShell.setMiniCover(sMiniCover); }
+            else if ("listcover".equals(n)) {   // 6.7.102
+                sListCover = "1".equals(v);
+                saveUiConfig();
+                UiShell.setListCover(sListCover);
+                pushList();
+            }
             else if ("coverload".equals(n)) {   // 6.7.38
                 sCoverLoad = "1".equals(v);
                 saveUiConfig();
@@ -12082,6 +14539,12 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 } else {
                     loadCoverAsync(sPlaySrc, sPlayId);
                 }
+            }
+            else if ("queue.mode".equals(n)) {   // 6.7.104
+                sQueueMode = Math.max(0, Math.min(1, parseInt(v)));
+                saveUiConfig();
+                UiShell.setQueueMode(sQueueMode);
+                pushQueueData();
             }
             else if ("autoPlay".equals(n)) {
                 sAutoPlay = "1".equals(v);
@@ -12097,6 +14560,17 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 }
             }
             else if ("language".equals(n)) { sEnglish = "1".equals(v); updateControls(); }
+            else if ("lang".equals(n)) {   // 6.7.108
+                sLangIdx = Math.max(0, Math.min(4, parseInt(v)));
+                sEnglish = (sLangIdx == 1);
+                UiShell.setLangIndex(sLangIdx);
+            }
+            else if ("translang".equals(n)) {
+                sTransLang = Math.max(0, Math.min(4, parseInt(v)));
+                try { UiShell.setTransLangIndex(sTransLang); } catch (Throwable ignored) {}
+                // 换目标语言后重拉当前歌的歌词（只影响当前歌曲）
+                try { loadLyricsAsync(sPlaySrc, sPlayId, sIndex, sNowTitle, sNowArtist); } catch (Throwable ignored) {}
+            }
             else if ("mine".equals(n)) {
                 final boolean on = "1".equals(v);
                 if (sPrefs != null) sPrefs.edit().putBoolean("ui_mine_open", on).apply();
@@ -12131,7 +14605,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 sWorldMask = kWorldDefaultMask;
                 sDist = 22; sLift = 28; sPx = 20; sAdapt = 40; sDelay = 50;
                 sGlow = 20; sGround = 0;
-                sPopPreset = 0; sExitPreset = 0;
+                sPopPreset = 0; sExitPreset = 0; sWorldGrad = 0;   // 6.7.103
                 sWorldScheme = 0;
                 sWorldFontMode = 0; sWorldFontFile = "";
                 sWorldTextDirty = true;
@@ -12147,6 +14621,13 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             else if ("vip.claim".equals(n)) {
                 claimConceptVip(sSource);
             }
+            else if ("ytauth".equals(n)) {   // 6.7.106 YouTube 人机校验
+                openYtAuth();
+            }
+            else if ("spauth".equals(n)) {   // 6.7.107/111
+                // 开 Spotify 自己的页（不要改成 YouTube），走 accounts.spotify.com
+                openSpAuth();
+            }
             else if ("account.login".equals(n)) {
                 startLoginForSource(parseInt(v));
             }
@@ -12160,6 +14641,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 refreshAccountsAsync(true);
             }
             else if ("logs.export".equals(n)) { openDocPicker(0); }        // 6.7.33
+            else if ("logs.clear".equals(n)) { logsClear(); }   // 6.7.71
             else if ("account.export".equals(n)) { openDocPicker(1); }      // 6.7.33
             else if ("account.import".equals(n)) { openDocPicker(2); }      // 6.7.33
             else if ("accountpage.open".equals(n)) {
@@ -12188,6 +14670,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             else if ("favpos.pick".equals(n)) { favPosPickAsync(); }
             else if ("favpos.set".equals(n)) { favPosSet(parseInt(v)); }
             else if ("playlist.play".equals(n)) { playIndex(parseInt(v)); }
+            else if ("playlist.delete".equals(n)) { playlistDelete(parseInt(v)); }   // 6.7.67
             else if ("playlist.open".equals(n)) { openPlaylistAsync(parseInt(v)); }
             else if ("playlist.back".equals(n)) {
                 sFavPlaylistOpen = false;
@@ -12200,7 +14683,8 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     || "alpha".equals(n) || "alpha.cycle".equals(n) || "guiGate".equals(n)
                     || "reverb.toggle".equals(n) || "upload.toggle".equals(n)
                     || "mini.toggle".equals(n) || "minicover.toggle".equals(n) || "autoPlay".equals(n)
-                    || "continueOutsideWorld".equals(n) || "language".equals(n)
+                    || "continueOutsideWorld".equals(n) || "language".equals(n) || "translang".equals(n)
+                    || "lang".equals(n)
                     || "world.reset".equals(n)
                     || (n.startsWith("world.") && !n.startsWith("world.live."))) {
                 saveUiConfig();

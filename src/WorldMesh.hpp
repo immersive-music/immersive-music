@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <string>
 #include <vector>
@@ -46,10 +47,15 @@ void setWorldKeepInView(bool on);
 // 打开/关闭。
 void setWorldAdaptive(bool on);
 void setMeshEnabled(bool enabled);
+void setWorldSafeMode(bool on);
+void resetWorldLog();
 void setWorldCharStarts(const std::vector<long long> &starts);
 void setWorldRevealWords(bool on);
 void setWorldWordPop(bool on);
 void setWorldPopPreset(int v);
+void setWorldGrad(int mode);   // 6.7.103：歌词配色 0 纯色 / 1 渐变 / 2 彩虹 / 3 极光
+void setWorldSparkle(bool on);   // 6.7.105：逐字闪粒
+void setWorldRgbSplit(bool on);  // 6.7.105：RGB 分裂
 void setWorldExitPreset(int v);
 void setWorldScheme(int v);
 void setWorldGlow(bool on);

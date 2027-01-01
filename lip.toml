@@ -1,0 +1,18 @@
+format = 4
+id = "github.com/immersive-music/immersive-music"
+version = "6.7.127"
+
+[info]
+name = "沉浸播放"
+description = "Immersive Music - listen to QQ Music / NetEase Cloud Music / Kugou / Spotify / YouTube Music and local files inside Minecraft, with synchronized 3D world lyrics, floating lyrics, per-word animations and lyric translation."
+tags = ["utility", "audio", "music", "lyrics", "visual", "hud"]
+logo = "https://raw.githubusercontent.com/immersive-music/immersive-music/v{{version}}/mod/icon.png"
+
+[[variants.""]]
+side = "client"
+platform = "android-arm64"
+preserve = ["mods/沉浸播放/config/"]
+
+[[variants."".assets]]
+type = "mcmod"
+urls = ["https://github.com/immersive-music/immersive-music/releases/download/v{{version}}/immersive-music-6.7.127.mcmod"]

@@ -1,4 +1,5 @@
 {
-  "language": "zh",
-  "enabled": true
+  "language": "auto",
+  "enabled": true,
+  "autoQueueContinue": false
 }

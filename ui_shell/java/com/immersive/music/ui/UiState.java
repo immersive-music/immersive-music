@@ -67,6 +67,8 @@ final class UiState {
     String[] rowSources = new String[0];
     /** 与列表行对齐的曲目状态：VIP / 付费 / 无版权 / 空。 */
     String[] rowStatuses = new String[0];
+    /** 6.7.102：与列表行对齐的封面图本地路径（空串 = 该行照旧画音源小圆点）。 */
+    String[] rowCovers = new String[0];
     /** 是否循环播放（大面板的开关）。 */
     boolean loop;
     /**
@@ -80,6 +82,8 @@ final class UiState {
     int volume = 80;
     /** 界面语言：true=English（由 C++ ui.json/config.json 同步）。 */
     boolean english;
+    /** 6.7.108：界面语言 0 中文 / 1 English / 2 日本語 / 3 한국어 / 4 Русский。 */
+    int langIdx = 0;
     /** 搜索关键词（空 = 全部）。 */
     String keyword = "";
     /** 排序模式：0=扫描顺序 1=标题 2=艺术家。 */
@@ -109,6 +113,8 @@ final class UiState {
     boolean autoPlay = true;
     /** 6.7.38：是否加载歌曲封面（关 = 封面位用首字母占位）。 */
     boolean coverLoadOn = true;
+    /** 6.7.102：歌曲列表行左侧显示歌曲封面（关 = 回到音源小圆点）。 */
+    boolean listCoverOn = true;
     /** 设置页是否打开（从「我的」页的「设置」进入）。 */
     boolean settingsPageOpen;
     /** 3D 歌词设置页是否打开（从「设置」页进入）。 */
@@ -134,6 +140,9 @@ final class UiState {
     String favPickError = "";
     /** 收藏位置回显文字（我喜欢 / 歌单名）。 */
     String favPosLabel = "默认喜欢";
+    /** 6.7.69：歌词翻译目标语言（0 中文 1 English 2 日本語 3 한국어 4 Русский）。 */
+    int transLangIdx = 0;
+    String transLangLabel = "中文";
     String[] searchSubNames = new String[0];
     /** 是否已进入某个歌单的曲目层（C++ favView == 1）。 */
     boolean favInPlaylist;
@@ -160,6 +169,8 @@ final class UiState {
     // ---- 用户命名队列 + 添加至滑层（本地 UI + Backend 推送）----
     /** 队列名称（Backend 推送）。 */
     String[] queueNames = new String[0];
+    /** 6.7.104：播放队列模式 0=单级（直接入队）/ 1=二级（命名队列）。 */
+    int queueMode = 1;
     /** 当前打开的队列里歌曲的显示名（与 queueSongSources 对齐）。 */
     String[] queueSongLabels = new String[0];
     String[] queueSongSources = new String[0];
@@ -235,7 +246,12 @@ final class UiState {
     boolean wTrans;          // 3D 显示平台翻译
     boolean wRoma;           // 3D 显示平台罗马音
     int wScheme;             // 3D 方案：0 本项目 / 1 上游
-    int wPopPreset;          // 弹出预设 0 弹跳 1 放大 2 上浮；单字出现是常驻基础动画
+    int wPopPreset;          // 弹出预设 0 弹跳 1 放大 2 上浮；3..9 新逐字动效；单字出现是常驻基础动画
+    /** 6.7.103：3D 歌词配色 0 纯色 / 1 水平渐变 / 2 彩虹 / 3 极光。 */
+    int wGradMode = 0;
+    /** 6.7.105：逐字闪粒 / RGB 分裂。 */
+    boolean wSparkle = false;
+    boolean wSplit = false;
     int wExitPreset;         // 消失预设 0 炸散 1 上浮 2 下坠 3 收缩 4 淡出
     int wDistPct = 22;           // 距离：1.0 + pct*0.09 格
     int wLiftPct = 28;           // 离准星高度：pct*0.015 格

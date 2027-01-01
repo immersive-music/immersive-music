@@ -114,6 +114,14 @@ public final class UiShell {
     private static int sRecRestoreY = -1;
     /** 6.7.31：正在做「更多」展开/收起的重建（别的重建要把恢复位置清掉）。 */
     private static boolean sRecToggling = false;
+    /** 6.7.60：上一次主列表的内容身份；同一份列表因主题/取色/开关滑层重建时恢复滚动位置。 */
+    private static String sBuiltListKey = null;
+
+    private static String listContentKey(FormState.Form form) {
+        return form + "|" + sCurTab + "|" + sState.recTab + "|" + sState.sourceIndex
+                + "|" + sState.queueView + "|" + sState.queueViewIdx
+                + "|" + sState.favInPlaylist + "|" + sState.searchSubKind + "|" + sState.recMoreOn;
+    }
 
     /** 6.7.11：酷狗概念版「展开」列表开关（隐藏行内收藏/＋）。
      *  6.7.31：展开 → 列表滚到最上面；收起 → 回到展开前的位置。 */
@@ -151,7 +159,9 @@ public final class UiShell {
         sv.post(new Runnable() {
             int tries = 0;
             @Override public void run() {
-                if (sv.getHeight() <= 0 && tries++ < 20) {
+                if ((sv.getHeight() <= 0
+                        || (sv.getChildCount() > 0 && sv.getChildAt(0).getHeight() == 0))
+                        && tries++ < 20) {
                     sv.post(this);
                     return;
                 }
@@ -736,6 +746,17 @@ public final class UiShell {
         }
     }
 
+    static final String[] TRANS_LANG_LABELS = {"中文", "English", "日本語", "한국어", "Русский"};
+
+    /** 6.7.69：歌词翻译目标语言回显。 */
+    public static void setTransLangIndex(int idx) {
+        idx = Math.max(0, Math.min(TRANS_LANG_LABELS.length - 1, idx));
+        if (sState.transLangIdx == idx) return;
+        sState.transLangIdx = idx;
+        sState.transLangLabel = TRANS_LANG_LABELS[idx];
+        if (sRoot != null) bindState();
+    }
+
     /** 收藏位置回显文字（我的页那行）。 */
     public static void setFavPosLabel(String label) {
         final String lb = label == null ? "" : label;
@@ -819,6 +840,59 @@ public final class UiShell {
         sState.rowStatuses = statuses == null ? new String[0] : statuses;
         if (sRoot != null) {
             FormState.bind(sPanelView, sState);
+        }
+    }
+
+    /** 6.7.102：与当前列表行对齐的封面图本地路径（空串 = 该行照旧画音源小圆点）。 */
+    public static void setRowCovers(String[] paths) {
+        sState.rowCovers = paths == null ? new String[0] : paths;
+        if (sRoot != null) {
+            FormState.bindCovers(sPanelView, sState);   // 6.7.110：只刷列表封面数组
+        }
+    }
+
+    /** 6.7.102：某一行封面下载到位（逐行增量更新，不重建面板）。 */
+    public static void setRowCoverAt(int index, String path) {
+        if (index < 0) return;
+        final String[] arr = sState.rowCovers;
+        if (arr == null || index >= arr.length) return;
+        final String p = path == null ? "" : path;
+        final String old = arr[index] == null ? "" : arr[index];
+        if (p.equals(old)) return;
+        arr[index] = p;
+        if (sRoot != null) {
+            FormState.bindCovers(sPanelView, sState);   // 6.7.110：逐行回填不能再整棵 bind
+        }
+    }
+
+    /** 6.7.102：设置页开关——歌曲列表行左侧显示封面（Backend 启动/切换时推过来）。 */
+    public static void setListCover(boolean on) {
+        if (sState.listCoverOn == on) return;
+        sState.listCoverOn = on;
+        if (sRoot != null) {
+            try { rebuildPanelContent(sForm); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** 6.7.104：播放队列模式（0 单级 / 1 二级命名队列），Backend 推过来。 */
+    public static void setQueueMode(int mode) {
+        final int m = Math.max(0, Math.min(1, mode));
+        if (sState.queueMode == m) return;
+        sState.queueMode = m;
+        if (sRoot != null) {
+            try { rebuildPanelContent(sForm); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** 6.7.108：界面语言（0 中 / 1 英 / 2 日 / 3 韩 / 4 俄），Backend 推过来。 */
+    public static void setLangIndex(int n) {
+        final int v = Math.max(0, Math.min(4, n));
+        if (sState.langIdx == v && Lang.lang() == v) return;
+        sState.langIdx = v;
+        sState.english = (v == 1);
+        Lang.setLang(v);
+        if (sRoot != null) {
+            try { rebuildPanelContent(sForm); } catch (Throwable ignored) {}
         }
     }
 
@@ -1434,7 +1508,7 @@ public final class UiShell {
 
     /** 弹出/消失预设回填。 */
     public static void setWorldAnimations(int popPreset, int exitPreset) {
-        sState.wPopPreset = Math.max(0, Math.min(2, popPreset));
+        sState.wPopPreset = Math.max(0, Math.min(9, popPreset));   // 6.7.103
         sState.wExitPreset = Math.max(0, Math.min(4, exitPreset));
         if (sPanelView != null) FormState.bind(sPanelView, sState);
     }
@@ -3032,11 +3106,39 @@ public static boolean setForm(String form, boolean animated) {
             }
             return "volume=" + sState.volume;
         }
-        if ("lang.toggle".equals(action)) {
-            sState.english = !sState.english;
-            Lang.setEnglish(sState.english);
+        if ("translang.cycle".equals(action)) {
+            final int n2 = (sState.transLangIdx + 1) % TRANS_LANG_LABELS.length;
+            sState.transLangIdx = n2;
+            sState.transLangLabel = TRANS_LANG_LABELS[n2];
             rebuildPanelContent(sForm);
-            return "language=" + (sState.english ? "1" : "0");
+            return "translang=" + n2;
+        }
+        if (action.startsWith("lang.set=")) {
+            // 6.7.108：界面语言 0 中 / 1 英 / 2 日 / 3 韩 / 4 俄
+            int n3 = 0;
+            try { n3 = Integer.parseInt(action.substring(9).trim()); } catch (Throwable ignored) {}
+            n3 = Math.max(0, Math.min(4, n3));
+            sState.langIdx = n3;
+            sState.english = (n3 == 1);
+            Lang.setLang(n3);
+            rebuildPanelContent(sForm);
+            return "lang=" + n3;
+        }
+        if (action.startsWith("translang.set=")) {
+            int n2 = 0;
+            try { n2 = Integer.parseInt(action.substring(14)); } catch (Throwable ignored) {}
+            n2 = Math.max(0, Math.min(TRANS_LANG_LABELS.length - 1, n2));
+            sState.transLangIdx = n2;
+            sState.transLangLabel = TRANS_LANG_LABELS[n2];
+            rebuildPanelContent(sForm);
+            return "translang=" + n2;
+        }
+        if ("lang.toggle".equals(action)) {
+            sState.langIdx = sState.langIdx == 0 ? 1 : 0;
+            sState.english = (sState.langIdx == 1);
+            Lang.setLang(sState.langIdx);
+            rebuildPanelContent(sForm);
+            return "lang=" + sState.langIdx;
         }
         if ("volume".equals(action)) {
             // 每次 +10，从 100 回到 0（一个按钮覆盖全量程，不额外占地方）。
@@ -3253,7 +3355,7 @@ public static boolean setForm(String form, boolean animated) {
         }
         if (action.startsWith("world.poppreset=")) {
             try {
-                sState.wPopPreset = Math.max(0, Math.min(2,
+                sState.wPopPreset = Math.max(0, Math.min(9,
                         Integer.parseInt(action.substring("world.poppreset=".length()))));
                 sState.wPop = true;
             } catch (Throwable ignored) {}
@@ -3264,6 +3366,15 @@ public static boolean setForm(String form, boolean animated) {
                 sState.wExitPreset = Math.max(0, Math.min(4,
                         Integer.parseInt(action.substring("world.exitpreset=".length()))));
             } catch (Throwable ignored) {}
+            return action;
+        }
+        if (action.startsWith("world.grad=")) {
+            // 6.7.103：3D 歌词配色（0 纯色 / 1 水平渐变 / 2 彩虹 / 3 极光）
+            try {
+                sState.wGradMode = Math.max(0, Math.min(3,
+                        Integer.parseInt(action.substring("world.grad=".length()).trim())));
+            } catch (Throwable ignored) {
+            }
             return action;
         }
         if (action.startsWith("world.color=")) {
@@ -3308,6 +3419,10 @@ public static boolean setForm(String form, boolean animated) {
                 sState.wGlow = on;
             } else if ("groundglow".equals(k)) {
                 sState.wGroundGlow = on;
+            } else if ("sparkle".equals(k)) {   // 6.7.105
+                sState.wSparkle = on;
+            } else if ("split".equals(k)) {   // 6.7.105
+                sState.wSplit = on;
             } else if ("wiggle".equals(k)) {
                 sState.wWiggle = on;
             } else if ("viewfollow".equals(k)) {
@@ -3339,6 +3454,21 @@ public static boolean setForm(String form, boolean animated) {
             sState.coverLoadOn = "1".equals(action.substring("coverload.toggle=".length()));
             rebuildPanelContent(sForm);
             return "coverload=" + (sState.coverLoadOn ? "1" : "0");
+        }
+        if (action.startsWith("queue.mode=")) {
+            // 6.7.104：播放队列模式（0 单级 / 1 二级）
+            try {
+                sState.queueMode = Math.max(0, Math.min(1,
+                        Integer.parseInt(action.substring("queue.mode=".length()).trim())));
+            } catch (Throwable ignored) {
+            }
+            return action;
+        }
+        if (action.startsWith("listcover.toggle=")) {
+            // 6.7.102：歌曲列表行左侧显示歌曲封面（关掉 → 回到音源小圆点）
+            sState.listCoverOn = "1".equals(action.substring("listcover.toggle=".length()));
+            rebuildPanelContent(sForm);
+            return "listcover=" + (sState.listCoverOn ? "1" : "0");
         }
         if (action.startsWith("continueOutsideWorld.toggle=")) {
             sState.continueOutsideWorld = "1".equals(
@@ -4106,8 +4236,17 @@ public static boolean setForm(String form, boolean animated) {
     private static void rebuildPanelContent(FormState.Form form) {
         // 6.7.31：不是「更多」展开/收起引起的重建（切页签/切源/主题），
         // 不要再把列表恢复到上一次「更多」时的位置。
-        if (!sRecToggling) sRecRestoreY = -1;
+        final boolean recToggling = sRecToggling;
+        if (!recToggling) sRecRestoreY = -1;
         sRecToggling = false;
+        // 6.7.60：内容未变的重建记录旧 ScrollView 的真实滚动位置，防止列表回顶部或上翻到正在播放行
+        final String newListKey = listContentKey(form);
+        int sameContentScrollY = -1;
+        if (!recToggling && sPanelView != null && newListKey.equals(sBuiltListKey)) {
+            final android.widget.ScrollView oldSv = findScrollView(sPanelView.find(PanelView.ROLE_LIST));
+            if (oldSv != null) sameContentScrollY = oldSv.getScrollY();
+        }
+        sBuiltListKey = newListKey;
         // 可拖性跟着形态走：大面板固定居中，所以必须在这里更新——
         // 只在 startMorph 里更新是不对的，首次挂载与主题重建都绕过 startMorph，
         // 那样 describeState 会长期报着上一个形态的可拖状态（诊断说谎）。
@@ -4157,8 +4296,10 @@ public static boolean setForm(String form, boolean animated) {
         } else {
             sRoot.addView(panel);
         }
+        if (sameContentScrollY >= 0) suppressListAutoScroll();
         // 先绑定一次数据，再把面板挂上去：避免"先显示空壳再填字"的一帧闪烁。
         FormState.bind(sPanelView, sState);
+        if (sameContentScrollY >= 0) requestListScroll(sameContentScrollY);
         if (!sSideRunning) {
             Native.log("UiShell.rebuildPanelContent: " + form.name() + " degraded=" + sDegraded
                     + " roles=" + sPanelView.roleList().size()

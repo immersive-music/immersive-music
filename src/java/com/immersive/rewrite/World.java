@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package com.immersive.rewrite;
 
 /** 3D 世界歌词 native 桥；方法由宿主注册。 */
@@ -18,6 +19,9 @@ public final class World {
     public static native void setWorldPop(boolean on);
     public static native void setWorldPopPreset(int v);
     public static native void setWorldExitPreset(int v);
+    public static native void setWorldGrad(int mode);   // 6.7.103 歌词配色 0 纯色/1 渐变/2 彩虹/3 极光
+    public static native void setWorldSparkle(boolean on);   // 6.7.105 逐字闪粒
+    public static native void setWorldRgbSplit(boolean on);  // 6.7.105 RGB 分裂
     public static native void setWorldScheme(int v);
     public static native void setWorldGlow(boolean on);
     public static native void setWorldGlowStrength(float strength);
@@ -31,4 +35,6 @@ public final class World {
     public static native void setWorldInertia(boolean on);
     public static native void setWorldFontMode(int mode, String userFile);
     public static native void setWorldAdaptiveStrength(float strength);
+    public static native void setWorldSafeMode(boolean enabled);
+    public static native void resetWorldLog();
 }

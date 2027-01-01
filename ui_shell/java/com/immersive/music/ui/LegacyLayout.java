@@ -55,6 +55,7 @@ final class LegacyLayout {
     /** 同一滑层重建前的滚动位置；状态更新后接着停在这里，不再拉回顶部。 */
     private static int sSheetScrollY;
     private static ScrollView sSheetScrollView;
+    private static boolean sSheetAutoLocatePlaying;
     private static final HashMap<String, android.graphics.Bitmap> sQueueCoverCache = new HashMap<>();
     private static final HashMap<String, Boolean> sQueueCoverLoading = new HashMap<>();
 
@@ -462,12 +463,16 @@ final class LegacyLayout {
                 final int a = e.getActionMasked();
                 if (a == MotionEvent.ACTION_DOWN) {
                     view.animate().cancel();
+                    // 6.7.104：按压 100ms + 轻过冲 (.2,.8,.32,1.25)
                     view.animate().scaleX(0.94f).scaleY(0.94f)
-                            .setDuration(110).start();
+                            .setDuration(100)
+                            .setInterpolator(Easing.of(0.2f, 0.8f, 0.32f, 1.25f)).start();
                 } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
                     view.animate().cancel();
+                    // 6.7.104：回弹 200ms + 轻过冲 (.34,1.3,.64,1)
                     view.animate().scaleX(1f).scaleY(1f)
-                            .setDuration(Tokens.DURATION_PRESS).start();
+                            .setDuration(200)
+                            .setInterpolator(Easing.of(0.34f, 1.3f, 0.64f, 1f)).start();
                 }
                 return false;
             }
@@ -1111,8 +1116,9 @@ final class LegacyLayout {
                 line.post(new Runnable() {
                     @Override
                     public void run() {
-                        line.animate().translationX(0f).setDuration(220L)
-                                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.4f))
+                        // 6.7.104：指示线滑动 300ms + (.2,.78,.2,1)（原来 220ms/减速）
+                        line.animate().translationX(0f).setDuration(300L)
+                                .setInterpolator(Easing.of(0.2f, 0.78f, 0.2f, 1f))
                                 .start();
                     }
                 });
@@ -1593,7 +1599,11 @@ final class LegacyLayout {
             } else if ("source".equals(kind)) {
                 fillSourceSheet(ctx, body, state);
             } else if ("queue".equals(kind)) {
+                // 6.7.60：仅首次打开或队列层切换时自动定位正在播行；切歌/音量等后台重建保持原位置
+                sSheetAutoLocatePlaying = animateIn
+                        || (sQueueSheetLastView != -2 && sQueueSheetLastView != state.queueViewIdx);
                 fillQueueSheet(ctx, body, state);
+                sSheetAutoLocatePlaying = false;
             } else if ("queue-add".equals(kind)) {
                 fillQueueAddSheet(ctx, body, state);
             } else if ("float".equals(kind)) {
@@ -1722,6 +1732,13 @@ final class LegacyLayout {
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
             row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            final TextView delBtn = label(ctx, "✕", 14f, C_TEXT_DIM, true);
+            delBtn.setGravity(Gravity.CENTER);
+            delBtn.setPadding(D(ctx, 8f), 0, D(ctx, 8f), 0);
+            delBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { UiShell.dispatchAction("playlist.delete=" + idx); }
+            });
+            row.addView(delBtn, new LinearLayout.LayoutParams(D(ctx, 34f), D(ctx, 44f)));
             clickRun(row, new Runnable() {
                 @Override public void run() { UiShell.dispatchAction("playlist.play=" + idx); }
             });
@@ -1732,7 +1749,7 @@ final class LegacyLayout {
             if (i == state.playlistIndex) hiRow = row;
         }
         // 6.5.19：播放列表打开时把正在播放那一行滚进可视区（之前只高亮不定位）。
-        if (hiRow != null) {
+        if (hiRow != null && sSheetAutoLocatePlaying) {
             final View tr = hiRow;
             body.post(new Runnable() {
                 @Override public void run() {
@@ -1889,9 +1906,11 @@ final class LegacyLayout {
         overlay.setTag(Boolean.TRUE);
         final int w = card != null && card.getWidth() > 0 ? card.getWidth()
                 : D(overlay.getContext(), 300f);
-        final android.view.animation.DecelerateInterpolator dec =
-                new android.view.animation.DecelerateInterpolator(queueStyle ? 1.5f : 1.6f);
-        final int closeMs = queueStyle ? 200 : 150;
+        // 6.7.104：关层改用「加速离场」cubic-bezier(.55,0,.7,.25) 与 220/180ms
+        // （参数取自 levimusic 1.9.9 的 popup 关闭；原来与打开一样用减速，退出去像被拖住）
+        final android.animation.TimeInterpolator dec =
+                Easing.of(0.55f, 0.0f, 0.7f, 0.25f);
+        final int closeMs = queueStyle ? 220 : 180;
         if (card != null) {
             if (queueStyle) {
                 card.setPivotX(w);
@@ -2356,6 +2375,8 @@ final class LegacyLayout {
         addCacheSliderRow(play, ctx, state.cacheNext);
         // 6.7.38：封面属于「缓存类」→ 归「播放」分组；关掉后封面位用首字母占位
         addSwitchRow(play, ctx, "显示歌曲封面", "coverload.toggle", state.coverLoadOn);
+        // 6.7.102：歌曲列表行最左侧显示封面（关掉回到音源小圆点）
+        addSwitchRow(play, ctx, "列表显示歌曲封面", "listcover.toggle", state.listCoverOn);
         addSwitchRow(play, ctx, "进入世界自动播放", "autoPlay.toggle", state.autoPlay);
         addSwitchRow(play, ctx, "离开世界继续播放", "continueOutsideWorld.toggle",
                 state.continueOutsideWorld);
@@ -2367,6 +2388,10 @@ final class LegacyLayout {
         addChoiceRow(panel, ctx, "胶囊", "smallmode=1", capsuleMode);
 
         addSwitchRow(panel, ctx, "关闭中面板（精简）", "mini.toggle", state.miniOff);
+        // 6.7.104：播放队列模式（合并自协作者 6.6.20 的 ui_queue_mode）
+        addGroupTitle(panel, ctx, "播放队列模式");
+        addChoiceRow(panel, ctx, "单级（直接加入播放队列）", "queue.mode=0", state.queueMode == 0);
+        addChoiceRow(panel, ctx, "二级（命名队列）", "queue.mode=1", state.queueMode == 1);
         addSwitchRow(panel, ctx, "打开容器/暂停页隐藏面板", "guiGate.toggle",
                 state.hideOnContainer);
         final LinearLayout smallModeBox = new LinearLayout(ctx);
@@ -2438,14 +2463,22 @@ final class LegacyLayout {
         addActionRow(lyrics, ctx, "3D 歌词设置", "worldpage.open");
         addSwitchRow(lyrics, ctx, "屏幕悬浮歌词", "floatlyric.toggle", state.floatLyricOn);
         addActionRow(lyrics, ctx, "悬浮歌词外观", "floatpage.open");
+        // 6.7.70：翻译语言改成可展开选项列表（不再点一下循环切换）
+        final LinearLayout trGrp = addCollapsibleGroup(lyrics, ctx, "g.translang",
+                "翻译语言：" + state.transLangLabel, false);
+        addChoiceRow(trGrp, ctx, "中文", "translang.set=0", state.transLangIdx == 0);
+        addChoiceRow(trGrp, ctx, "English", "translang.set=1", state.transLangIdx == 1);
+        addChoiceRow(trGrp, ctx, "日本語", "translang.set=2", state.transLangIdx == 2);
+        addChoiceRow(trGrp, ctx, "한국어", "translang.set=3", state.transLangIdx == 3);
+        addChoiceRow(trGrp, ctx, "Русский", "translang.set=4", state.transLangIdx == 4);
 
-        final TextView lang = label(ctx,
-                "界面语言：" + (state.english ? "English" : "中文"), 13f, C_TEXT, false);
-        lang.setGravity(Gravity.CENTER_VERTICAL);
-        lang.setPadding(D(ctx, 2f), 0, D(ctx, 2f), 0);
-        click(lang, "lang.toggle");
-        ui.addView(lang, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, D(ctx, 48f)));
+        // 6.7.70：界面语言同样改成可展开选项列表
+        final String[] langNames = {"中文", "English", "日本語", "한국어", "Русский"};
+        final LinearLayout uiGrp = addCollapsibleGroup(ui, ctx, "g.uilang",
+                "界面语言：" + langNames[Math.max(0, Math.min(4, state.langIdx))], false);
+        for (int li = 0; li < langNames.length; ++li) {
+            addChoiceRow(uiGrp, ctx, langNames[li], "lang.set=" + li, state.langIdx == li);
+        }
 
     }
 
@@ -2617,6 +2650,23 @@ final class LegacyLayout {
         addChoiceRow(effects, ctx, "弹出：弹跳", "world.poppreset=0", state.wPopPreset == 0);
         addChoiceRow(effects, ctx, "弹出：放大", "world.poppreset=1", state.wPopPreset == 1);
         addChoiceRow(effects, ctx, "弹出：上浮", "world.poppreset=2", state.wPopPreset == 2);
+        // 6.7.103：新逐字入场动效（引 levimusic-android v1.9.9 的 LyricsAnimation）
+        addChoiceRow(effects, ctx, "弹入（Edit）", "world.poppreset=3", state.wPopPreset == 3);
+        addChoiceRow(effects, ctx, "卡拉OK", "world.poppreset=4", state.wPopPreset == 4);
+        addChoiceRow(effects, ctx, "波浪", "world.poppreset=5", state.wPopPreset == 5);
+        addChoiceRow(effects, ctx, "冲击", "world.poppreset=6", state.wPopPreset == 6);
+        addChoiceRow(effects, ctx, "弹性", "world.poppreset=7", state.wPopPreset == 7);
+        addChoiceRow(effects, ctx, "漂移", "world.poppreset=8", state.wPopPreset == 8);
+        addChoiceRow(effects, ctx, "电影", "world.poppreset=9", state.wPopPreset == 9);
+        // 6.7.103：歌词配色（渐变 / 彩虹 / 极光）
+        addGroupTitle(effects, ctx, "歌词配色");
+        addChoiceRow(effects, ctx, "纯色（默认）", "world.grad=0", state.wGradMode == 0);
+        addChoiceRow(effects, ctx, "水平渐变", "world.grad=1", state.wGradMode == 1);
+        addChoiceRow(effects, ctx, "彩虹", "world.grad=2", state.wGradMode == 2);
+        addChoiceRow(effects, ctx, "极光", "world.grad=3", state.wGradMode == 3);
+        // 6.7.105：逐字闪粒 / RGB 分裂
+        addSwitchRow(effects, ctx, "逐字闪粒", "world.sparkle", state.wSparkle);
+        addSwitchRow(effects, ctx, "RGB 分裂", "world.split", state.wSplit);
         addChoiceRow(effects, ctx, "消失：炸散", "world.exitpreset=0", state.wExitPreset == 0);
         addChoiceRow(effects, ctx, "消失：上浮", "world.exitpreset=1", state.wExitPreset == 1);
         addChoiceRow(effects, ctx, "消失：下坠", "world.exitpreset=2", state.wExitPreset == 2);
@@ -2771,6 +2821,7 @@ final class LegacyLayout {
         addActionRow(body, ctx, "导出账号文件（含明文凭据）", "account.export");
         addActionRow(body, ctx, "从文件导入账号", "account.import");
         addActionRow(body, ctx, "导出诊断日志 zip", "logs.export");
+        addActionRow(body, ctx, "删除日志", "logs.clear");   // 6.7.71
 
         for (int i = 0; i < ACCOUNT_SOURCES.length; ++i) {
             final int src = ACCOUNT_SOURCES[i];
@@ -2837,6 +2888,17 @@ final class LegacyLayout {
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 blp.topMargin = D(ctx, 8f);
                 card.addView(btnRow, blp);
+                if (src == 6 || src == 5) {
+                    // 6.7.106/107：人机校验（Sign in to confirm you're not a bot）
+                    final String authLabel = src == 5 ? Lang.t("Spotify 人机校验")
+                            : Lang.t("YouTube 人机校验");
+                    final View ytauth = ComponentFactory.rowButton(ctx, authLabel,
+                            src == 5 ? "spauth" : "ytauth", "filled", 11f);
+                    final LinearLayout.LayoutParams ylp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, D(ctx, 38f));
+                    ylp.topMargin = D(ctx, 6f);
+                    card.addView(ytauth, ylp);
+                }
                 if (src == 0) {
                     final View claim = ComponentFactory.rowButton(ctx, Lang.t("签到领会员"),
                             "account.claim=0", "filled", 11f);

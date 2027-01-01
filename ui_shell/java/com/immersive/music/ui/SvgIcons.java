@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package com.immersive.music.ui;
 
 /** 自动生成：来自 svg-icon.zip（outline/solid 两套，朋友设计），仅取 UI 当前用到的 10 个图标。 */

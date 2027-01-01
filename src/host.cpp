@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // 沉浸播放 6.1 — 纯本地、原 MD3 UI。
 // 宿主加载原始 UI DEX（本地资产 ui.dex）+ 新 Java 后端 DEX，注册 UI 回调和 3D 桥。
 #include "pl/Mod.hpp"
@@ -152,6 +153,8 @@ void jniWorldText(JNIEnv *env, jclass, jstring text, jlong start, jlong end) {
 }
 void jniWorldPos(JNIEnv *, jclass, jlong pos) { musicmod::setWorldPlayPos(pos); }
 void jniWorldEnabled(JNIEnv *, jclass, jboolean on) { musicmod::setMeshEnabled(on == JNI_TRUE); }
+void jniWorldSafeMode(JNIEnv *, jclass, jboolean on) { musicmod::setWorldSafeMode(on == JNI_TRUE); }
+void jniWorldLogReset(JNIEnv *, jclass) { musicmod::resetWorldLog(); }
 void jniScreen(JNIEnv *, jclass, jint w, jint h) { musicmod::setWorldScreenSize(w, h); }
 void jniWorldLayout(JNIEnv *, jclass, jfloat d, jfloat l, jfloat sh, jfloat sv, jfloat px) {
   musicmod::setWorldLayout(d, l, sh, sv, px);
@@ -176,6 +179,9 @@ void jniWorldReveal(JNIEnv *, jclass, jboolean on) { musicmod::setWorldRevealWor
 void jniWorldPop(JNIEnv *, jclass, jboolean on) { musicmod::setWorldWordPop(on == JNI_TRUE); }
 void jniWorldPopPreset(JNIEnv *, jclass, jint v) { musicmod::setWorldPopPreset(v); }
 void jniWorldExitPreset(JNIEnv *, jclass, jint v) { musicmod::setWorldExitPreset(v); }
+void jniWorldGrad(JNIEnv *, jclass, jint v) { musicmod::setWorldGrad(v); }   // 6.7.103
+void jniWorldSparkle(JNIEnv *, jclass, jboolean on) { musicmod::setWorldSparkle(on == JNI_TRUE); }   // 6.7.105
+void jniWorldRgbSplit(JNIEnv *, jclass, jboolean on) { musicmod::setWorldRgbSplit(on == JNI_TRUE); }   // 6.7.105
 void jniWorldScheme(JNIEnv *, jclass, jint v) { musicmod::setWorldScheme(v); }
 void jniWorldGlow(JNIEnv *, jclass, jboolean on) { musicmod::setWorldGlow(on == JNI_TRUE); }
 void jniWorldGlowStrength(JNIEnv *, jclass, jfloat v) { musicmod::setWorldGlowStrength(v); }
@@ -204,6 +210,8 @@ const JNINativeMethod kWorldNatives[] = {
     {"setWorldText", "(Ljava/lang/String;JJ)V", reinterpret_cast<void *>(&jniWorldText)},
     {"setWorldPos", "(J)V", reinterpret_cast<void *>(&jniWorldPos)},
     {"setWorldEnabled", "(Z)V", reinterpret_cast<void *>(&jniWorldEnabled)},
+    {"setWorldSafeMode", "(Z)V", reinterpret_cast<void *>(&jniWorldSafeMode)},
+    {"resetWorldLog", "()V", reinterpret_cast<void *>(&jniWorldLogReset)},
     {"setScreen", "(II)V", reinterpret_cast<void *>(&jniScreen)},
     {"setWorldLayout", "(FFFFF)V", reinterpret_cast<void *>(&jniWorldLayout)},
     {"setWorldRing", "(FF)V", reinterpret_cast<void *>(&jniWorldRing)},
@@ -215,6 +223,9 @@ const JNINativeMethod kWorldNatives[] = {
     {"setWorldPop", "(Z)V", reinterpret_cast<void *>(&jniWorldPop)},
     {"setWorldPopPreset", "(I)V", reinterpret_cast<void *>(&jniWorldPopPreset)},
     {"setWorldExitPreset", "(I)V", reinterpret_cast<void *>(&jniWorldExitPreset)},
+    {"setWorldGrad", "(I)V", reinterpret_cast<void *>(&jniWorldGrad)},
+    {"setWorldSparkle", "(Z)V", reinterpret_cast<void *>(&jniWorldSparkle)},
+    {"setWorldRgbSplit", "(Z)V", reinterpret_cast<void *>(&jniWorldRgbSplit)},
     {"setWorldScheme", "(I)V", reinterpret_cast<void *>(&jniWorldScheme)},
     {"setWorldGlow", "(Z)V", reinterpret_cast<void *>(&jniWorldGlow)},
     {"setWorldGlowStrength", "(F)V", reinterpret_cast<void *>(&jniWorldGlowStrength)},

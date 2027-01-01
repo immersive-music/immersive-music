@@ -32,9 +32,12 @@ package com.immersive.music.ui;
 final class TransformAnimator {
 
     /** 缓动：与 native `kEaseInOut` 同一条曲线。用二分法求 t，不做近似。 */
-    static final float EASE_X1 = 0.77f;
-    static final float EASE_Y1 = 0.0f;
-    static final float EASE_X2 = 0.175f;
+    // 6.7.104：曲线由 (0.77,0,0.175,1)（陡 ease-in-out）换成 (0.22,1,0.36,1)
+    // （长尾 ease-out，参数取自 levimusic 1.9.9 的 popup 打开 E-POP-OPEN）；
+    // 时长仍由调用方传（Tokens.DURATION_MORPH = 380）。
+    static final float EASE_X1 = 0.22f;
+    static final float EASE_Y1 = 1.0f;
+    static final float EASE_X2 = 0.36f;
     static final float EASE_Y2 = 1.0f;
 
     private boolean running;

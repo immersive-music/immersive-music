@@ -1565,6 +1565,46 @@ final class ComponentFactory {
             invalidate();
         }
 
+        /** 6.7.102：与 items 对齐的行首封面图本地路径（空串 = 该行照旧画音源小圆点）。 */
+        private String[] itemCovers = new String[0];
+        /** 6.7.102：行首是否画封面（设置页「列表显示歌曲封面」）。 */
+        private boolean coversOn = true;
+        private final Paint coverPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final android.graphics.RectF coverRect = new android.graphics.RectF();
+        private final android.graphics.Rect coverSrcRect = new android.graphics.Rect();
+        private final android.graphics.Path coverClip = new android.graphics.Path();
+        private final java.util.HashSet<String> coverMiss = new java.util.HashSet<String>();
+
+        /** 6.7.102：行首封面路径（FormState 每轮 bind 都会同步）。 */
+        void setItemCovers(String[] covers) {
+            final String[] arr = covers == null ? new String[0] : covers;
+            if (java.util.Arrays.equals(itemCovers, arr)) return;
+            itemCovers = arr;
+            invalidate();
+        }
+
+        /** 6.7.102：行首封面开关。 */
+        void setCoversOn(boolean on) {
+            if (coversOn == on) return;
+            coversOn = on;
+            invalidate();
+        }
+
+        /** 6.7.102：取行首封面位图。命中内存缓存直接返回；没命中丢后台解码，好了重绘。 */
+        private android.graphics.Bitmap rowCoverBitmap(String path) {
+            final int px = Math.max(48, Tokens.dp(getContext(), 36f));
+            final android.graphics.Bitmap hit = CoverArt.peek(path, px);
+            if (hit != null) return hit;
+            if (coverMiss.contains(path)) return null;
+            CoverArt.load(path, px, new CoverArt.Callback() {
+                @Override public void onBitmap(String p, android.graphics.Bitmap b) {
+                    if (b == null) coverMiss.add(p);
+                    postInvalidate();
+                }
+            });
+            return null;
+        }
+
         private int statusColor(String st) {
             if ("无版权".equals(st)) return LegacyLayout.C_ERROR;
             if ("付费".equals(st)) return LegacyLayout.C_WARM;
@@ -1969,13 +2009,49 @@ final class ComponentFactory {
                     // 按住的行：再叠一层状态层（比选中态稍亮，手指抬起来就消失）
                     canvas.drawRect(0, top, getWidth(), top + rowH, rowPressed);
                 }
-                // 行首音源示意：用该行所属音源图标的主色小圆点（跨源/播放队列混合时逐行不同）。
-                final int srcColor = i < itemSources.length
-                        ? SourceLogos.primaryForCode(itemSources[i]) : 0;
-                if (srcColor != 0) {
-                    rowSourcePaint.setColor(srcColor);
-                    canvas.drawCircle(Tokens.dp(getContext(), 5f),
-                            top + rowH / 2f, Tokens.dp(getContext(), 2.2f), rowSourcePaint);
+                // 6.7.102：行首封面（开关打开且该行有封面图时替代音源小圆点）
+                float coverShift = 0f;
+                final String coverPath = (coversOn && i < itemCovers.length
+                        && itemCovers[i] != null) ? itemCovers[i] : "";
+                if (coverPath.length() > 0) {
+                    final android.graphics.Bitmap cb = rowCoverBitmap(coverPath);
+                    if (cb != null && cb.getWidth() > 0 && cb.getHeight() > 0) {
+                        final float csz = Math.max(Tokens.dp(getContext(), 24f),
+                                Math.min(rowH - Tokens.dp(getContext(), 14f),
+                                        Tokens.dp(getContext(), 38f)));
+                        final float cl = Tokens.dp(getContext(), 3f);
+                        final float ct = top + (rowH - csz) / 2f;
+                        coverRect.set(cl, ct, cl + csz, ct + csz);
+                        final float cr = Tokens.dp(getContext(), 6f);
+                        coverClip.reset();
+                        coverClip.addRoundRect(coverRect, cr, cr,
+                                android.graphics.Path.Direction.CW);
+                        // center-crop：方图直接缩放，非方图裁中间那块
+                        final float csc = Math.max(csz / (float) cb.getWidth(),
+                                csz / (float) cb.getHeight());
+                        final float csw = csz / csc;
+                        final float csh = csz / csc;
+                        final float csx = (cb.getWidth() - csw) / 2f;
+                        final float csy = (cb.getHeight() - csh) / 2f;
+                        coverSrcRect.set(Math.round(csx), Math.round(csy),
+                                Math.round(csx + csw), Math.round(csy + csh));
+                        canvas.save();
+                        canvas.clipPath(coverClip);
+                        canvas.drawBitmap(cb, coverSrcRect, coverRect, coverPaint);
+                        canvas.restore();
+                        coverShift = cl + csz + Tokens.dp(getContext(), 6f) - leftPx;
+                        if (coverShift < 0f) coverShift = 0f;
+                    }
+                }
+                if (coverShift <= 0f) {
+                    // 行首音源示意：用该行所属音源图标的主色小圆点（跨源/播放队列混合时逐行不同）。
+                    final int srcColor = i < itemSources.length
+                            ? SourceLogos.primaryForCode(itemSources[i]) : 0;
+                    if (srcColor != 0) {
+                        rowSourcePaint.setColor(srcColor);
+                        canvas.drawCircle(Tokens.dp(getContext(), 5f),
+                                top + rowH / 2f, Tokens.dp(getContext(), 2.2f), rowSourcePaint);
+                    }
                 }
                 final float singleBaseline = top + rowH / 2f + rowText.getTextSize() / 3f;
                 final Paint tp = (i == selected) ? rowTextSelected : rowText;
@@ -1994,8 +2070,8 @@ final class ComponentFactory {
                     }
                 }
                 // 状态徽标：VIP / 付费 / 无版权。占用行首一小段，标题相应右移。
-                float rowLeft = leftPx;
-                float rowAvail = availW;
+                float rowLeft = leftPx + coverShift;
+                float rowAvail = Math.max(20f, availW - coverShift);
                 final String rawStatus = i < itemStatuses.length && itemStatuses[i] != null
                         ? itemStatuses[i] : "";
                 if (!rawStatus.isEmpty() && !isBackRow(raw)) {
@@ -2005,7 +2081,7 @@ final class ComponentFactory {
                     final float tw = rowStatusText.measureText(st);
                     final float bw = tw + Tokens.dp(getContext(), 12f);
                     final float bh = Tokens.dp(getContext(), 17f);
-                    final float bx = leftPx;
+                    final float bx = rowLeft;
                     final float by = top + rowH / 2f;
                     rowStatusBg.setColor(sc);
                     rowStatusBg.setAlpha(Math.round(255 * 0.16f));

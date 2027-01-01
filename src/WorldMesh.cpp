@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // 世界内 3D 歌词（游戏渲染管线版）
 //
 // 技术路径由 test3d 验证通过，要点必须原样保留：
@@ -13,6 +14,11 @@
 
 #include "WorldMesh.hpp"
 #include "FontPick.hpp"
+#include <array>
+// 6.7.103：以下两个头文件引自 TerserahGw/levimusic-android v1.9.9（GPL-3.0-only）
+//   详见 THIRD_PARTY_NOTICES.md；数学逻辑未修改
+#include "LyricsAnimation.hpp"
+#include "LyricsEffects.hpp"
 
 #include <android/log.h>
 #include <cerrno>
@@ -24,6 +30,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <fstream>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -107,7 +114,11 @@ std::size_t gOffRendererPlayer = 0x430;
 std::size_t gOffCamera = 0x614;
 std::atomic<bool> gVersionKnown{false};
 std::atomic<bool> gVersionIs70{false};
+std::atomic<bool> gIs7126{false};   // 6.7.66：仅 1.26.71.x 可用 0xA1F0BE0（原生矩阵复位）
 void initWorldOffsets();
+bool updatePoseFromPlayer(void *player);
+// RenderLevel 签名代际：0=未扫到, 1=旧代 kSigRender, 2=kSigRender70（70/71 代）
+std::atomic<int> gRenderGen{0};
 
 constexpr float kDist = 3.0f;        // 文字离相机的水平距离（格）
 constexpr float kLift = 0.42f;       // 相对视线抬高（格）：屏幕中部偏上
@@ -278,10 +289,18 @@ std::atomic<bool> gFollow{false};
 std::atomic<bool> gViewFollow{false};
 std::atomic<bool> gInertia{false};
 std::atomic<bool> gFaceLock{false};
+std::atomic<bool> gSafeRender{false};   // 6.7.63：低端 Android 10 safe render（朋友 6.6.20 移植）
 std::atomic<bool> gKeepInView{false};
 std::atomic<void *> gPlayerAddr{nullptr};
 std::atomic<bool> gEnabled{false};
 std::atomic<bool> gReady{false};
+bool looksLikePrologue(const void *p);
+// 6.7.62 披风隔离诊断档位（data/cape_diag.txt）：
+//   0 = 不装 NormalTick / RenderLevel 任何钩子
+//   1 = 只装 RenderLevel 钩子但从不调用 drawPanels（一笔不画）
+//   2 = 只装 NormalTick 钩子，不装 RenderLevel 钩子
+//   3 = 都装且画歌词，画完调用游戏原生矩阵/偏移复位函数
+int gCapeDiagMode = 3;
 std::atomic<long long> gLastDrawMs{0};
 std::atomic<int> gDiag{0};
 std::atomic<int> gFrame{0};
@@ -322,9 +341,15 @@ std::atomic<long long> gPlayPosMs{-1};
 std::atomic<float> gAdaptive{0.0f};
 std::atomic<bool> gRevealWords{false};
 std::atomic<bool> gWordPop{false};
-std::atomic<int> gPopPreset{0};  // 0 弹跳 / 1 放大 / 2 上浮（单字出现是常驻的基础动画）
+std::atomic<int> gPopPreset{0};  // 0 弹跳 / 1 放大 / 2 上浮（单字出现是常驻的基础动画）；3..9 = 新逐字动效
+// 6.7.103：歌词配色（0 纯色 / 1 水平渐变 / 2 彩虹 / 3 极光）
+std::atomic<int> gGradMode{0};
+static const std::array<lm_lyrics_fx::Color, 3> kGradCoverStops{{
+    {1.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 1.0f}}};
 std::atomic<int> gExitPreset{0}; // 0 炸散 / 1 上浮 / 2 下坠 / 3 收缩 / 4 淡出
 std::atomic<bool> gGlow{false}; // 3D 字幕发光（外圈光晕）
+std::atomic<bool> gSparkle{false};   // 6.7.105：逐字闪粒（引 levimusic vocalSparkle 曲线）
+std::atomic<bool> gRgbSplit{false};  // 6.7.105：RGB 分裂（文字轮廓红/蓝错位）
 // 0 = 本项目 3D 方案；1 = 上游 6.4.2 方案（5 层距离场柔光 / 2 档字形）。
 std::atomic<int> gScheme{0};
 // 3D 歌词颜色（ARGB），默认白；由 setWorldColor 写入。
@@ -398,7 +423,7 @@ bool keepReleaseFile(const std::string &t) {
   static const char *kKeep[] = {
       "E ", "=== ", "符号:", "字体", "版本表", "自动推导",
       "没有匹配的版本偏移表", "hook ", "材质", "材质组",
-      "世界内 3D 歌词", "渲染入口无效",
+      "世界内 3D 歌词", "渲染入口无效", "3D状态",
   };
   for (const char *k : kKeep) {
     if (t.rfind(k, 0) == 0) return true;
@@ -406,16 +431,37 @@ bool keepReleaseFile(const std::string &t) {
   return false;
 }
 
+extern std::string gLogPathHint;
+// 6.7.63：日志全面记录 + 超过 4MB 自动轮转（旧文件存盘为 .1）。
+constexpr long kLogRotateBytes = 4L * 1024 * 1024;
+void rotateLogIfNeeded() {
+  if (gLog == nullptr) return;
+  if (std::ftell(gLog) < kLogRotateBytes) return;
+  std::fclose(gLog);
+  gLog = nullptr;
+  if (!gLogPathHint.empty()) {
+    const std::string oldPath = gLogPathHint + ".1";
+    std::remove(oldPath.c_str());
+    std::rename(gLogPathHint.c_str(), oldPath.c_str());
+    gLog = std::fopen(gLogPathHint.c_str(), "w");
+  }
+  if (gLog != nullptr) {
+    static const char *kHead = "=== 日志轮转（超过4MB）===\n";
+    std::fwrite(kHead, 1, std::strlen(kHead), gLog);
+    std::fflush(gLog);
+  }
+}
+
 void logLine(const std::string &text) {
   if (kReleaseBuild) {
     if (text.size() > 1 && text[0] == 'E') {
       __android_log_print(ANDROID_LOG_ERROR, kTag, "%s", text.c_str());
     }
-    if (!keepReleaseFile(text)) return;
     std::lock_guard<std::mutex> lock(gLogMutex);
     if (gLog == nullptr) return;
     std::fwrite(text.data(), 1, text.size(), gLog);
     std::fflush(gLog);
+    rotateLogIfNeeded();
     return;
   }
   if (!keepInRelease(text)) {
@@ -428,6 +474,7 @@ void logLine(const std::string &text) {
   }
   std::fwrite(text.data(), 1, text.size(), gLog);
   std::fflush(gLog);
+  rotateLogIfNeeded();
 }
 
 std::size_t minecraftSoSize() {
@@ -476,9 +523,13 @@ void initWorldOffsets() {
   bool v70 = false;
   const char *why = "";
   std::size_t sz = 0;
+  const int rgen = gRenderGen.load(std::memory_order_relaxed);
   if (known) {
     v70 = gVersionIs70.load(std::memory_order_relaxed);
     why = "版本表";
+  } else if (rgen != 0) {
+    v70 = (rgen == 2);
+    why = "Render签名代际";
   } else {
     sz = minecraftSoSize();
     v70 = (sz >= 343000000);
@@ -917,6 +968,14 @@ bool buildMesh(const std::string &text, std::vector<Pixel> &out, float &stepOut,
               static_cast<std::size_t>(lineH) *
               static_cast<std::size_t>(lineCount) / 6 +
               64);
+  // 6.7.69：翻译行（换行之后）按原文的逐字进度映射，同比例逐渐揭示。
+  int transTotal = 0;
+  if (firstNl >= 0) {
+    for (int qi = firstNl + 1; qi < static_cast<int>(cps.size()); ++qi) {
+      if (cps[static_cast<std::size_t>(qi)] != '\n') ++transTotal;
+    }
+  }
+  int transIdx = 0;
   for (int li = 0; li < lineCount; ++li) {
     const int cBegin = lineBegin[static_cast<std::size_t>(li)];
     const int cEnd = (li + 1 < lineCount)
@@ -944,8 +1003,17 @@ bool buildMesh(const std::string &text, std::vector<Pixel> &out, float &stepOut,
     for (int q = cBegin; q < cEnd; ++q) {
       const unsigned int cp = cps[static_cast<std::size_t>(q)];
       if (cp == '\n') continue;
-      const int ownerIdx = (firstNl >= 0 && q > firstNl)
-                               ? 0xFFFF : wordOf[static_cast<std::size_t>(q)];
+      int ownerIdx = wordOf[static_cast<std::size_t>(q)];
+      if (firstNl >= 0 && q > firstNl) {
+        // 6.7.69：翻译行按原文进度等比例映射到 0..mainWordCount-1，跟着唱到的字缓慢出。
+        if (mainWordCount > 0 && transTotal > 0) {
+          ownerIdx = transIdx * mainWordCount / transTotal;
+          if (ownerIdx > mainWordCount - 1) ownerIdx = mainWordCount - 1;
+        } else {
+          ownerIdx = 0xFFFF;
+        }
+        ++transIdx;
+      }
       // 字体里没有这个字形时不要拿 .notdef 画方框。
       // .notdef 在 Noto / MiSans 里就是个空心矩形（实测 12x20、alpha 总量 17783），
       // 正是玩家看到的那一排 □。这里直接跳过，宽度照常推进，
@@ -1152,6 +1220,8 @@ struct Panel {
   // 不能用固定角度：4 字句半宽约 8 度，20 字句能到 25 度，
   // 按 12 度算长句会在弹簧边界处被裁出屏幕。
   float halfWWorld = 0.0f;
+  float meshMinX = 0.0f;   // 6.7.103：点阵 x 范围（配色渐变用）
+  float meshMaxX = 0.0f;
   float halfHWorld = 0.0f;
   // 随视角转动：上一帧相机 yaw/pitch（度）；生成时视为有效。
   float viewLastYawDeg = 0.0f;
@@ -1306,6 +1376,7 @@ void buildGlowLayers5(Panel &p) {
   }
   constexpr float kInf = 1.0e9f;
   constexpr float kDiag = 1.41421356f;
+  int skipN = 0, maxSkipW = 0, maxSkipH = 0;   // 6.7.78：被跳过的字组数（诊断）
   struct Active {
     float x0 = 0.0f;
     float x1 = 0.0f;
@@ -1324,7 +1395,13 @@ void buildGlowLayers5(Panel &p) {
     }
     const int gw = static_cast<int>(std::lround((maxX - minX) / step)) + 1;
     const int gh = static_cast<int>(std::lround((maxY - minY) / step)) + 1;
-    if (gw <= 0 || gh <= 0 || gw > 128 || gh > 128) continue;
+    // 6.7.78：以前 gw/gh 超 128 格就整词 continue → 长英文单词（nobody、something 这种）
+    // 的柔光整块消失，只剩正文没光晕。上限放犬到 1024，并用面积兼底内存。
+    if (gw <= 0 || gh <= 0) continue;
+    if (gw > 1024 || gh > 1024) { ++skipN; if (gw > maxSkipW) maxSkipW = gw; if (gh > maxSkipH) maxSkipH = gh; continue; }
+    if (static_cast<long long>(gw + 2 * kPad) * static_cast<long long>(gh + 2 * kPad) > 4000000LL) {
+      ++skipN; if (gw > maxSkipW) maxSkipW = gw; if (gh > maxSkipH) maxSkipH = gh; continue;
+    }
     const int W = gw + 2 * kPad;
     const int H = gh + 2 * kPad;
     std::vector<float> dist(static_cast<std::size_t>(W) *
@@ -1415,6 +1492,11 @@ void buildGlowLayers5(Panel &p) {
         prev.swap(cur);
       }
     }
+  }
+  if (skipN > 0) {
+    char gb[160];
+    std::snprintf(gb, sizeof(gb), "E 发光跳过: 字组=%d 最大格=%d x %d\n", skipN, maxSkipW, maxSkipH);
+    logLine(gb);
   }
 }
 
@@ -1715,6 +1797,8 @@ void spawnPanel(const std::string &text, const Vec3 &cam, const Vec3 &fwd,
     const float kHalfWPad = p.step * 1.175f;
     const float kHalfHPad = p.step * 0.35f;
     p.halfWWorld = (maxX - minX) * 0.5f + kHalfWPad;
+    p.meshMinX = minX;   // 6.7.103
+    p.meshMaxX = maxX;
     p.halfHWorld = halfH + kHalfHPad;
   }
   // 原来 8 度：dist=6 时光这一项就要抬 0.84 格，再加上字号半高，
@@ -2524,6 +2608,15 @@ float panelAnim(const Panel &p, long long now, float &scaleOut, float &liftOut,
 void drawPanels(void *ctx, void *cam3, void *renderer) {
   (void)renderer;
   if (!gEnabled.load(std::memory_order_relaxed) || !gReady.load()) {
+    static std::atomic<long long> sGateLogMs{0};
+    const long long tMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    long long prev = sGateLogMs.load(std::memory_order_relaxed);
+    if (tMs - prev > 30000 &&
+        sGateLogMs.compare_exchange_strong(prev, tMs)) {
+      logLine("3D状态: 门控未启用 enabled=" + std::to_string(gEnabled.load()) +
+              " ready=" + std::to_string(gReady.load()) + "\n");
+    }
     return;
   }
   if (gTessBegin == nullptr || gTessColor == nullptr || gTessVertex == nullptr ||
@@ -3332,8 +3425,21 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
 
   // ColorGuard：绘制期间强制 1.0，结束后还原。
   // 不做这一步顶点颜色会被外部颜色因子乘成 0，画面什么都不出现。
+  // 6.7.61：反汇编确认 RenderMesh 直接读取 holder 的 16 字节 rgba，不读 dirty 字节；
+  // 同时隔离 Tessellator 的平移偏移(+0x1CC)与变换矩阵(+0x210)，画完原样还原，
+  // 避免污染后续游戏原生模型部件（披风等）的顶点变换。
   float saved[4];
   std::memcpy(saved, colors, sizeof(saved));
+  auto *tessBase = reinterpret_cast<unsigned char *>(tess);
+  unsigned char offSaved[12], matSaved[68];
+  std::memcpy(offSaved, tessBase + 0x1CC, 12);
+  std::memcpy(matSaved, tessBase + 0x210, 68);
+  // 6.7.67：Tessellator 当前颜色（TessColor 写入的 +0x1B0）之前没还原，可能影响鞘翅等部件贴图/着色
+  unsigned int colIntSaved = 0;
+  std::memcpy(&colIntSaved, tessBase + 0x1B0, 4);
+  const float zeroVec[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  std::memcpy(tessBase + 0x1CC, zeroVec, 12);
+  std::memset(tessBase + 0x210, 0, 68);
   for (int i = 0; i < 4; ++i) {
     colors[i] = 1.0f;
   }
@@ -3434,6 +3540,7 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
       float scale = 1.0f;
       float dx = 0.0f;
       float dy = 0.0f;
+      float alpha = 1.0f;   // 6.7.103：逐字入场动效的淡入系数
     };
     std::vector<CharXform> xf;
     const bool wantPop = gWordPop.load(std::memory_order_relaxed);
@@ -3486,6 +3593,19 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
               const float u = 1.0f - t;
               xf[i].dy = -8.0f * p.step * u * u;
             }
+          } else if (popStyle >= 3) {
+            // 6.7.103：逐字入场动效（引 levimusic-android v1.9.9 的 LyricsAnimation.hpp）
+            // 3 弹入(Edit) 4 卡拉OK 5 波浪 6 冲击 7 弹性 8 漂移 9 电影
+            static const int kAnimMap[7] = {1, 2, 5, 6, 7, 8, 3};
+            const int ai = std::max(0, std::min(6, popStyle - 3));
+            const auto st = lm_lyrics_animation::styleFromInt(kAnimMap[ai]);
+            const auto mo = lm_lyrics_animation::sample(
+                st, age, static_cast<int>(i), 100, 100, false);
+            const float glyphH = p.step * 30.0f;
+            xf[i].scale *= mo.scale;
+            xf[i].dx += mo.lateral * glyphH;
+            xf[i].dy += mo.lift * glyphH;
+            xf[i].alpha *= mo.alpha;
           }
         }
         if (wantWig) {
@@ -3504,7 +3624,8 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
           xf[i].dy = rndAt(2) * amp * 1.2f;
         }
         // 每个字第一次出现都带基础出场：缩小+上移，再由上面的弹出/抖动叠加。
-        if (i < p.charShownAt.size() && p.charShownAt[i] != 0) {
+        // 6.7.103：选了新动效（popStyle>=3）时不再叠基础出场，避免两套混在一起。
+        if (popStyle < 3 && i < p.charShownAt.size() && p.charShownAt[i] != 0) {
           const float age = static_cast<float>(now - p.charShownAt[i]);
           if (age >= 0.0f && age < 200.0f) {
             const float u = 1.0f - age / 200.0f;
@@ -3529,7 +3650,8 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
     // 补反面只是把顶点数翻倍（单帧能到 1.5 万），会把游戏的 Tessellator
     // 顶到高水位并反复扩容，连游戏自身渲染都被拖慢。
     const bool faceLockedNow = gFaceLock.load(std::memory_order_relaxed);
-    const bool frontOnly = !faceLockedNow;
+    const bool safeMode = gSafeRender.load(std::memory_order_relaxed);
+    const bool frontOnly = safeMode || !faceLockedNow;
     std::size_t bandQuads[kAlphaBands] = {};
     for (int band = 0; band < kAlphaBands; ++band) {
       const std::vector<PixelRun> &cntRuns =
@@ -3541,7 +3663,7 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
         bandQuads[band] += 1;
       }
     }
-    const bool glowOn = gGlow.load(std::memory_order_relaxed);
+    const bool glowOn = !safeMode && gGlow.load(std::memory_order_relaxed);
     // 光晕用跨档 union mask：原先按 6 个高覆盖档分别提交，档位边界会把
     // 相邻像素拆成更多条；合并后一层光晕的条数明显更少，视觉形状不变。
     const std::vector<PixelRun> &glowCntRuns =
@@ -3559,15 +3681,19 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
     // 正常帧率下全部 16 档都提交，16 档共用一次 TessBegin/RenderMesh。
     // 6.7.32：以前耗时一超 0.6ms 就把 band 0..9（全部抗锯齿边缘）整档砍掉
     // → 字边发硬、观感糊。现在文字 16 档恒不砍，耗时只用来降柔光层数。
-    const int normalMinBand = 0;
-    const float panelRaster = (p.rasterPx > 1.0f) ? p.rasterPx
-                                                  : rasterForPx(livePx, liveDist);
+    const int normalMinBand = safeMode ? (kAlphaBands - 1) : 0;
+    const float panelRasterRaw = (p.rasterPx > 1.0f) ? p.rasterPx
+                                                      : rasterForPx(livePx, liveDist);
+    const float panelRaster = safeMode ? std::min(72.0f, panelRasterRaw) : panelRasterRaw;
     const std::size_t kQuadBudget = static_cast<std::size_t>(
         2400.0f * panelRaster / 34.0f);
     const std::vector<PixelRun> &silRuns =
         it.fine ? p.glowRunsFine : p.glowRuns;
     const int exitStyle = gExitPreset.load(std::memory_order_relaxed);
 
+    // 6.7.103：当前批次基准色（逐字配色/逐字透明度要在每个四边形前重新设色）
+    float curR = 1.0f, curG = 1.0f, curB = 1.0f, curA = 1.0f;
+    float emitOffX = 0.0f;   // 6.7.105：RGB 分裂的横向偏移
     auto emitRun = [&](const PixelRun &r, float gpad,
                        int stride, std::size_t &emitIdx) {
       if (sungChars >= 0 && r.charIdx >= sungChars) {
@@ -3583,6 +3709,7 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
       float ly = (r.yLow + r.yHigh) * 0.5f;
       float hw = ((r.x1 - r.x0) + p.step) * 0.5f + p.step * 0.175f;
       float hh = (r.yHigh - r.yLow) * 0.5f;
+      float charAlpha = 1.0f;
       if (!xf.empty() && r.charIdx >= 0) {
         std::size_t ci = static_cast<std::size_t>(r.charIdx);
         if (ci >= xf.size()) ci = xf.size() - 1;
@@ -3591,6 +3718,33 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
         ly = c.cy + (ly - c.cy) * c.scale + c.dy;
         hw *= c.scale;
         hh *= c.scale;
+        charAlpha = c.alpha;
+      }
+      lx += emitOffX;   // 6.7.105：RGB 分裂
+      // 6.7.103：逐字颜色（水平渐变 / 彩虹 / 极光）+ 逐字透明度
+      {
+        const int gmNow = gGradMode.load(std::memory_order_relaxed);
+        if (gmNow > 0 || charAlpha < 0.999f) {
+          float qr = curR, qg = curG, qb = curB;
+          const float qa = curA * charAlpha;
+          if (gmNow > 0) {
+            const float span = std::max(1e-4f, p.meshMaxX - p.meshMinX);
+            const float coord =
+                std::max(0.0f, std::min(1.0f, (lx - p.meshMinX) / span));
+            const lm_lyrics_fx::Color ca{curR, curG, curB};
+            const lm_lyrics_fx::Color cb =
+                lm_lyrics_fx::mix(ca, lm_lyrics_fx::white, 0.60f);
+            const int mode = (gmNow == 1) ? 2 : ((gmNow == 2) ? 3 : 6);
+            const float phase = (gmNow == 2)
+                ? (static_cast<float>(now % 9000) / 9000.0f) : 0.0f;
+            const lm_lyrics_fx::Color cc = lm_lyrics_fx::color(
+                mode, ca, coord, phase, ca, cb, kGradCoverStops);
+            qr = cc[0];
+            qg = cc[1];
+            qb = cc[2];
+          }
+          gTessColor(tess, qr, qg, qb, qa);
+        }
       }
       Vec3 world = add(add(anchor, scale(right, lx)), scale(up, ly));
       float qs = 1.0f;
@@ -3640,6 +3794,7 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
                  static_cast<int>(submitQuads) * 4 * (frontOnly ? 1 : 2),
                  0);
       gTessColor(tess, cr, cg, cb, ca);
+      curR = cr; curG = cg; curB = cb; curA = ca;   // 6.7.103
       std::size_t emitIdx = 0;
       for (const PixelRun &r : runs) {
         emitRun(r, gpad, stride, emitIdx);
@@ -3665,6 +3820,16 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
     const float tr = ((tcv >> 16) & 0xFF) / 255.0f;
     const float tg = ((tcv >> 8) & 0xFF) / 255.0f;
     const float tb = (tcv & 0xFF) / 255.0f;
+
+    // 6.7.105：RGB 分裂——文字轮廓红/蓝各错开一份，先画（文字盖在上面）
+    if (!safeMode && gRgbSplit.load(std::memory_order_relaxed) && glowQuads > 0) {
+      const float splitOff = p.step * 0.60f;
+      emitOffX = -splitOff;
+      drawSilhouette(0.0f, 1.0f, 0.26f, 0.34f, 0.50f * it.alpha);
+      emitOffX = splitOff;
+      drawSilhouette(0.0f, 0.30f, 0.62f, 1.0f, 0.50f * it.alpha);
+      emitOffX = 0.0f;
+    }
 
     // 1) 光晕：本项目 4 层 union 外扩 / 上游 5 层距离场柔光。
     const bool upstreamScheme = gScheme.load(std::memory_order_relaxed) == 1;
@@ -3715,6 +3880,7 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
                 ? (band < kAlphaBands / 2 ? 0.60f : 1.0f)
                 : coverageAlpha(band);
         gTessColor(tess, tr, tg, tb, bandAlpha * it.alpha);
+        curR = tr; curG = tg; curB = tb; curA = bandAlpha * it.alpha;   // 6.7.103
         for (const PixelRun &r : runs) {
           emitRun(r, 0.0f, stride, emitIdx);
         }
@@ -3722,7 +3888,68 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
       gRenderMesh(ctx, tess, &gMaterial, tex);
       submittedQuads += submitQuads;
     }
-    if (gGroundGlow.load(std::memory_order_relaxed)) {
+
+    // 6.7.105：逐字闪粒（引 levimusic 1.9.9 的 vocalSparkle 曲线 + Sparkle particles）
+    if (!safeMode && gSparkle.load(std::memory_order_relaxed) &&
+        p.charCount > 0 && !xf.empty()) {
+      const float durMs = 520.0f;
+      struct SparkQ { float lx, ly, r, a; };
+      std::vector<SparkQ> sparks;
+      sparks.reserve(48);
+      const std::uint32_t sseed = static_cast<std::uint32_t>(p.bornAt);
+      const std::size_t maxCh = std::min(xf.size(), static_cast<std::size_t>(60));
+      for (std::size_t ci = 0; ci < maxCh; ++ci) {
+        if (ci >= p.charShownAt.size() || p.charShownAt[ci] == 0) continue;
+        if (sungChars >= 0 && static_cast<int>(ci) >= sungChars) continue;
+        const float age = static_cast<float>(now - p.charShownAt[ci]);
+        if (age < 0.0f || age > durMs) continue;
+        const float g = lm_lyrics_fx::vocalSparkle(age, durMs);
+        if (g <= 0.02f) continue;
+        const float tt = age / durMs;
+        for (int k = 0; k < 3; ++k) {
+          std::uint32_t h = sseed + static_cast<std::uint32_t>(ci) * 2654435761u +
+                            static_cast<std::uint32_t>(k) * 40503u;
+          h ^= h >> 13;
+          h *= 0x5bd1e995u;
+          h ^= h >> 15;
+          const float r1 = static_cast<float>(h & 0xFFFFu) / 65535.0f;
+          const float r2 = static_cast<float>((h >> 16) & 0xFFFFu) / 65535.0f;
+          const float ang = 6.2831853f * r1;
+          const float dist = p.step * (6.0f + 10.0f * r2) * tt;
+          SparkQ q;
+          q.lx = xf[ci].cx + std::cos(ang) * dist;
+          q.ly = xf[ci].cy + std::sin(ang) * dist * 0.7f +
+                 p.step * 3.0f * tt * (0.4f + r2);
+          q.r = p.step * (0.85f + 0.55f * r2) * (0.35f + 0.65f * g);
+          q.a = 0.85f * g * it.alpha;
+          if (q.a > 0.02f) sparks.push_back(q);
+          if (sparks.size() >= 64) break;
+        }
+        if (sparks.size() >= 64) break;
+      }
+      if (!sparks.empty()) {
+        gTessBegin(tess, nullptr, 1, static_cast<int>(sparks.size()) * 4, 0);
+        for (const SparkQ &sq : sparks) {
+          gTessColor(tess, tr, tg, tb, sq.a);
+          const Vec3 cc = sub(add(add(anchor, scale(right, sq.lx)),
+                                  scale(up, sq.ly)), cam);
+          const Vec3 ex = scale(right, sq.r);
+          const Vec3 ey = scale(up, sq.r);
+          const Vec3 v0 = sub(sub(cc, ex), ey);
+          const Vec3 v1 = add(sub(cc, ey), ex);
+          const Vec3 v2 = add(add(cc, ex), ey);
+          const Vec3 v3 = sub(add(cc, ey), ex);
+          tInOwnDraw = true;
+          gTessVertex(tess, v0.x, v0.y, v0.z);
+          gTessVertex(tess, v1.x, v1.y, v1.z);
+          gTessVertex(tess, v2.x, v2.y, v2.z);
+          gTessVertex(tess, v3.x, v3.y, v3.z);
+          tInOwnDraw = false;
+        }
+        gRenderMesh(ctx, tess, &gMaterial, tex);
+      }
+    }
+    if (!safeMode && gGroundGlow.load(std::memory_order_relaxed)) {
       const float gs = gGlowStrength.load(std::memory_order_relaxed);
       // 地面光斑改成柔和圆形光斑：旧版画同心方块，用户实测像一块大方块、很丑。
       // 现在用 9 圈 x 32 段的环形面片拼成连续衰减的圆形光斑，
@@ -3784,6 +4011,28 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
                    std::memory_order_relaxed);
 
   std::memcpy(colors, saved, sizeof(saved));
+  std::memcpy(tessBase + 0x1CC, offSaved, 12);
+  std::memcpy(tessBase + 0x210, matSaved, 68);
+  std::memcpy(tessBase + 0x1B0, &colIntSaved, 4);
+  if (gCapeDiagMode == 3 && tess != nullptr) {
+    Dl_info di{};
+    if (dladdr(reinterpret_cast<void *>(gTessBegin), &di) != 0 && di.dli_fbase != nullptr) {
+      auto base = reinterpret_cast<std::uintptr_t>(di.dli_fbase);
+      using FnMatReset = void (*)(void *, int);
+      auto fMat = reinterpret_cast<FnMatReset>(base + 0xA1F0BE0);
+      if (looksLikePrologue(reinterpret_cast<void *>(fMat))) fMat(tess, 1);
+      static std::atomic<int> sNatReset{0};
+      if (sNatReset.fetch_add(1, std::memory_order_relaxed) < 1) {
+        logLine("3D状态: 原生矩阵复位已调用\n");
+      }
+    }
+  }
+  static std::atomic<int> sDrawOkLog{0};
+  if (submittedQuads > 0 &&
+      sDrawOkLog.fetch_add(1, std::memory_order_relaxed) < 1) {
+    logLine("3D状态: 首次提交渲染 ok quads=" + std::to_string(submittedQuads) +
+            " tessStateRestored=1\n");
+  }
 
   gLastDrawMs.store(now, std::memory_order_relaxed);
   const int n = gDiag.fetch_add(1);
@@ -3795,25 +4044,9 @@ void drawPanels(void *ctx, void *cam3, void *renderer) {
 }
 
 // ───────── 钩子 ─────────
-// 游戏主线程 tick 外部回调。用来给需要主线程执行的任务一个入口。
-void (*gGameTickCb)() = nullptr;
-void tickHook(void *player) {
-  // tick 每 50ms 一次，比绘制更早触发，用它兜住日志打开。
-  ensureLogOpen();
-  // 偏移表必须在第一次读玩家字段之前就位。
-  // tick 可能早于第一次 drawPanels（世界还没加载时 drawPanels 会提前返回），
-  // 那时若还用默认偏移，在 70.x 上读的就是错的字段。
-  initWorldOffsets();
-  // 放在最前面：即使 player 校验不过，也要记录「游戏还在 tick」。
-  gLastTickMs.store(nowMs(), std::memory_order_relaxed);
-  if (gGameTickCb != nullptr) {
-    gGameTickCb();
-  }
-  if (gOrigTick != nullptr) {
-    gOrigTick(player);
-  }
+bool updatePoseFromPlayer(void *player) {
   if (!validPtr(player)) {
-    return;
+    return false;
   }
   // rotation 偏移首次解析。成功了就不再试；失败每 60 帧重试一次并记日志，
   // 因为玩家刚进世界时对象可能还没填好。
@@ -3831,55 +4064,22 @@ void tickHook(void *player) {
   }
   // 记下地址：渲染侧每帧直接读 Rotation，绕开 20Hz 的 tick。
   gPlayerAddr.store(player, std::memory_order_relaxed);
-  // ── 偏移诊断（前 3 次 tick 各打一行）──
-  // 66.1 静态分析的结论：RenderLevel 里 kOffRendererPlayer/kOffCamera/
-  // kOffCtxTess/kOffCtxColors 四个偏移与 62.x 完全相同；但
-  // kOffRotation/kOffWorld 被编译器优化掉了直接位移，查不到。
-  // 这里只读指针值本身、不解引用，所以读错偏移也不会崩。
-  // 实测一次，日志里带 √ 的那个就是当前版本的真正偏移。
-  {
-    static int diagLeft = 3;
-    if (diagLeft > 0) {
-      --diagLeft;
-      static const std::size_t kCands[] = {gOffRotation,
-                                           gOffRotation - 0x10,
-                                           0x228, 0x238, 0x240, 0x2A8,
-                                           0x2B8, 0x1F0};
-      char buf[64];
-      std::string line = "偏移诊断 player=0x";
-      std::snprintf(buf, sizeof(buf), "%llX",
-                    static_cast<unsigned long long>(
-                        reinterpret_cast<std::uintptr_t>(player)));
-      line += buf;
-      for (std::size_t cand : kCands) {
-        const auto v = reinterpret_cast<std::uintptr_t>(
-            peek<void *>(player, cand));
-        std::snprintf(buf, sizeof(buf), " 0x%llX=%llX%s",
-                      static_cast<unsigned long long>(cand),
-                      static_cast<unsigned long long>(v),
-                      validPtr(reinterpret_cast<void *>(v)) ? "√" : "×");
-        line += buf;
-      }
-      line += "\n";
-      logLine(line);
-    }
-  }
   auto *rot = peek<void *>(player, gOffRotation);
   if (!validPtr(rot)) {
-    return;
+    return false;
   }
   const float pitch = peek<float>(rot, 0);
   const float yaw = peek<float>(rot, 4);
   if (!std::isfinite(pitch) || !std::isfinite(yaw)) {
-    return;
+    return false;
   }
   auto *vec = peek<void *>(player, gOffRotation - 0x10);
   if (!validPtr(vec)) {
-    return;
+    return false;
   }
   const Vec3 pos = peek<Vec3>(vec, 0);
   if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) {
-    return;
+    return false;
   }
   const auto world =
       reinterpret_cast<std::uintptr_t>(peek<void *>(player, gOffWorld));
@@ -3913,6 +4113,68 @@ void tickHook(void *player) {
     sLastPos = pos;
     sLastMs = t;
   }
+
+  return true;
+}
+
+void logRotationOffsetDiagOnce(void *player) {
+  // ── 偏移诊断（前 3 次 tick 各打一行）──
+  // 66.1 静态分析的结论：RenderLevel 里 kOffRendererPlayer/kOffCamera/
+  // kOffCtxTess/kOffCtxColors 四个偏移与 62.x 完全相同；但
+  // kOffRotation/kOffWorld 被编译器优化掉了直接位移，查不到。
+  // 这里只读指针值本身、不解引用，所以读错偏移也不会崩。
+  // 实测一次，日志里带 √ 的那个就是当前版本的真正偏移。
+  {
+    static int diagLeft = 3;
+    if (diagLeft > 0) {
+      --diagLeft;
+      static const std::size_t kCands[] = {gOffRotation,
+                                           gOffRotation - 0x10,
+                                           0x228, 0x238, 0x240, 0x2A8,
+                                           0x2B8, 0x1F0};
+      char buf[64];
+      std::string line = "偏移诊断 player=0x";
+      std::snprintf(buf, sizeof(buf), "%llX",
+                    static_cast<unsigned long long>(
+                        reinterpret_cast<std::uintptr_t>(player)));
+      line += buf;
+      for (std::size_t cand : kCands) {
+        const auto v = reinterpret_cast<std::uintptr_t>(
+            peek<void *>(player, cand));
+        std::snprintf(buf, sizeof(buf), " 0x%llX=%llX%s",
+                      static_cast<unsigned long long>(cand),
+                      static_cast<unsigned long long>(v),
+                      validPtr(reinterpret_cast<void *>(v)) ? "√" : "×");
+        line += buf;
+      }
+      line += "\n";
+      logLine(line);
+    }
+  }
+}
+
+// 游戏主线程 tick 外部回调。用来给需要主线程执行的任务一个入口。
+void (*gGameTickCb)() = nullptr;
+void tickHook(void *player) {
+  // tick 每 50ms 一次，比绘制更早触发，用它兜住日志打开。
+  ensureLogOpen();
+  // 偏移表必须在第一次读玩家字段之前就位。
+  // tick 可能早于第一次 drawPanels（世界还没加载时 drawPanels 会提前返回），
+  // 那时若还用默认偏移，在 70.x 上读的就是错的字段。
+  initWorldOffsets();
+  // 放在最前面：即使 player 校验不过，也要记录「游戏还在 tick」。
+  gLastTickMs.store(nowMs(), std::memory_order_relaxed);
+  if (gGameTickCb != nullptr) {
+    gGameTickCb();
+  }
+  if (gOrigTick != nullptr) {
+    gOrigTick(player);
+  }
+  if (!validPtr(player)) {
+    return;
+  }
+  updatePoseFromPlayer(player);
+  logRotationOffsetDiagOnce(player);
 }
 
 // 判断一个地址像不像函数入口。
@@ -4014,6 +4276,33 @@ void reportRenderCost(std::chrono::steady_clock::time_point t0,
   lastReport = now;
 }
 
+// 6.7.66：披风修复（不依赖是否画歌词）。
+// 6.7.62→6.7.63 对照：画了 3D 歌词（末尾调了原生矩阵复位）→ 披风正常；
+// 没画歌词（drawPanels 提前 return，从中没复位）→ 披风要进更衣室刷新。
+// 所以直接每帧 RenderLevel 返回后无条件复位一次 Tessellator 矩阵开关。
+// 0xA1F0BE0 仅 1.26.71.x 实测地址，其他版本不做。
+void resetTessMatrixEveryFrame(void *ctx) {
+  if (!gIs7126.load(std::memory_order_relaxed)) return;
+  if (ctx == nullptr) return;
+  void *tess = peek<void *>(ctx, kOffCtxTess);
+  if (tess == nullptr) return;
+  using FnMatReset = void (*)(void *, int);
+  static FnMatReset sFn = nullptr;
+  static bool sTried = false;
+  if (!sTried) {
+    sTried = true;
+    Dl_info di{};
+    if (dladdr(reinterpret_cast<void *>(gTessBegin), &di) != 0 && di.dli_fbase != nullptr) {
+      auto p2 = reinterpret_cast<std::uintptr_t>(di.dli_fbase) + 0xA1F0BE0;
+      if (looksLikePrologue(reinterpret_cast<void *>(p2))) {
+        sFn = reinterpret_cast<FnMatReset>(p2);
+        logLine("3D状态: 每帧矩阵复位已启用 (0xA1F0BE0)\n");
+      }
+    }
+  }
+  if (sFn != nullptr) sFn(tess, 1);
+}
+
 void renderHook(void *renderer, void *ctx, void *arg) {
   // 只在前几帧打印线程身份：需要确认 RenderLevel 是否跑在主线程。
   // 主线程的 TID 恒等于 PID。这个判断直接决定 WebView 能否挂上去。
@@ -4039,6 +4328,8 @@ void renderHook(void *renderer, void *ctx, void *arg) {
     gOrigRender(renderer, ctx, arg);
   }
   const Clk::time_point t1 = Clk::now();
+  // 6.7.66：不管本帧有没有画歌词，都复位一次 Tessellator 矩阵。
+  resetTessMatrixEveryFrame(ctx);
   // 把本帧的空间统计发布到主线程可见的快照（一次 6 个原子操作，忽略不计）。
   if (gProbeOn.load(std::memory_order_relaxed)) {
     if (tProbe.total > 0) {
@@ -4078,6 +4369,19 @@ void renderHook(void *renderer, void *ctx, void *arg) {
   //   ③ renderer->player 有效（主菜单没有 player）
   // 这就是「确实在世界里渲染」的确证，记下来给 worldLoaded() 用。
   gLastWorldRenderMs.store(nowMs(), std::memory_order_relaxed);
+  initWorldOffsets();
+  // 注意：rp 是 renderer->player（LevelRendererPlayer 对象，相机在 +0x61C），
+  // 不是 NormalTick 的 Player 对象，不能拿它按 0x240/0x230 读 rotation / position。
+  // 6.7.58 在这里调 updatePoseFromPlayer(rp) 把位姿跑成了垃圾，导致 3D 歌词乱成一坨、
+  // 转向平滑失效；已撤回，位姿只由 tickHook 的真实 Player 指针更新。
+  if (gCapeDiagMode == 1) {
+    static std::atomic<int> sPassLog{0};
+    if (sPassLog.fetch_add(1, std::memory_order_relaxed) < 1) {
+      logLine("3D状态: mode=1 RenderLevel 透传正常，未画歌词\n");
+    }
+    reportRenderCost(t0, t1, Clk::now());
+    return;
+  }
   drawPanels(ctx, rp, renderer);
   reportRenderCost(t0, t1, Clk::now());
 }
@@ -4089,6 +4393,107 @@ void *resolvePl(const char *symbol) {
     preloader = dlopen("libpreloader.so", RTLD_NOW);
   }
   return preloader != nullptr ? dlsym(preloader, symbol) : nullptr;
+}
+
+
+struct ByteMask {
+  unsigned char val;
+  unsigned char mask;
+};
+
+bool parseMaskPattern(const std::string &hex, std::vector<ByteMask> &out) {
+  out.clear();
+  std::size_t i = 0;
+  auto nib = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+  };
+  while (i < hex.size()) {
+    while (i < hex.size() && hex[i] == ' ') ++i;
+    if (i >= hex.size()) break;
+    if (i + 2 > hex.size()) return false;
+    const int hi = nib(hex[i]);
+    const int lo = nib(hex[i + 1]);
+    ByteMask bm{0, 0};
+    if (hi >= 0) { bm.val |= static_cast<unsigned char>(hi << 4); bm.mask |= 0xF0; }
+    else if (hex[i] != '?') return false;
+    if (lo >= 0) { bm.val |= static_cast<unsigned char>(lo); bm.mask |= 0x0F; }
+    else if (hex[i + 1] != '?') return false;
+    out.push_back(bm);
+    i += 2;
+  }
+  return !out.empty();
+}
+
+// 自身内存掩码扫描（支持 ?? 通配），只扫 libminecraftpe.so 可读段
+std::vector<std::uintptr_t> scanMaskedAll(const std::string &hex, int maxHits) {
+  std::vector<ByteMask> pat;
+  std::vector<std::uintptr_t> hits;
+  if (!parseMaskPattern(hex, pat) || maxHits <= 0) return hits;
+  const std::size_t plen = pat.size();
+  FILE *f = std::fopen("/proc/self/maps", "r");
+  if (f == nullptr) return hits;
+  char line[512];
+  while (std::fgets(line, sizeof(line), f) != nullptr &&
+         static_cast<int>(hits.size()) < maxHits) {
+    if (std::strstr(line, "libminecraftpe.so") == nullptr) continue;
+    unsigned long lo = 0, hi = 0;
+    char perms[8] = {0};
+    if (std::sscanf(line, "%lx-%lx %7s", &lo, &hi, perms) != 3) continue;
+    if (perms[0] != 'r' || hi <= lo) continue;
+    const auto *p = reinterpret_cast<const unsigned char *>(lo);
+    for (std::size_t off = 0; off + plen <= static_cast<std::size_t>(hi - lo); ++off) {
+      bool ok = true;
+      for (std::size_t j = 0; j < plen; ++j) {
+        if (((p[off + j] ^ pat[j].val) & pat[j].mask) != 0) { ok = false; break; }
+      }
+      if (ok) {
+        hits.push_back(static_cast<std::uintptr_t>(lo) + off);
+        if (static_cast<int>(hits.size()) >= maxHits) break;
+      }
+    }
+  }
+  std::fclose(f);
+  return hits;
+}
+
+std::uintptr_t scanMaskedFirst(const std::string &hex) {
+  auto v = scanMaskedAll(hex, 1);
+  return v.empty() ? 0 : v[0];
+}
+
+// MatGroup 通用骨架：ADRP xN, #imm（掩码 imm 与 rn）+ ADD xN, xN, #imm（只固定 0x91 操作码与寄存器匹配由解码函数复核）
+// + 固定后续 20 字节指令序列。跨小版本 imm 漂移不再失配。
+constexpr const char *kMatGroupMaskHex =
+    "?? ?? ?? 9? ?? ?? ?? 91 A1 83 00 D1 A2 43 01 D1 E4 83 01 91 E3 03 14 AA 25 00 80 52";
+
+bool validMatGroupInsn(std::uintptr_t addr) {
+  if (addr == 0) return false;
+  std::uint32_t a = 0, b = 0;
+  std::memcpy(&a, reinterpret_cast<void *>(addr), 4);
+  std::memcpy(&b, reinterpret_cast<void *>(addr + 4), 4);
+  return (a & 0x9F000000) == 0x90000000 && (b & 0xFFC00000) == 0x91000000 &&
+         (b & 0x1F) == (a & 0x1F) && ((b >> 5) & 0x1F) == (a & 0x1F);
+}
+
+// 在候选 ADRP 中挑满足寄存器一致性的第一个；优先与 autoBase 同 so 的命中
+std::uintptr_t findMatGroupInsn(std::uintptr_t base) {
+  auto hits = scanMaskedAll(kMatGroupMaskHex, 32);
+  for (std::uintptr_t h : hits) {
+    if (!validMatGroupInsn(h)) continue;
+    if (base != 0) {
+      Dl_info info{};
+      if (dladdr(reinterpret_cast<void *>(h), &info) != 0 && info.dli_fbase != nullptr &&
+          reinterpret_cast<std::uintptr_t>(info.dli_fbase) == base) {
+        return h;
+      }
+    } else {
+      return h;
+    }
+  }
+  return 0;
 }
 
 using ResolveSigFn = std::uintptr_t (*)(const char *, std::size_t, const char *,
@@ -4197,6 +4602,28 @@ void startWorldMesh(const std::string &logPath) {
   if (gReady.load()) {
     return;
   }
+  // 6.7.64：cape_diag=9 = 整个 3D 模块不初始化（连签名扫描也不做）
+  {
+    std::string probe = logPath;
+    const std::size_t sl = probe.find_last_of('/');
+    if (sl != std::string::npos) {
+      std::ifstream in0(probe.substr(0, sl) + "/cape_diag.txt");
+      int v0 = 3;
+      if (in0 >> v0) {
+        if (v0 == 9) {
+          gCapeDiagMode = 9;
+          gLogPathHint = logPath;
+          gLog = std::fopen(logPath.c_str(), "a");
+          if (gLog != nullptr) {
+            static const char *kMsg = "3D状态: cape_diag=9，跳过 3D 模块全部初始化\n";
+            std::fwrite(kMsg, 1, std::strlen(kMsg), gLog);
+            std::fflush(gLog);
+          }
+          return;
+        }
+      }
+    }
+  }
   // 记下路径提示：enable() 可能早于 load()，那时 mDataDir 还是空，
   // 传进来的 logPath 会是 "/world_mesh.log"（根目录不可写）。
   // 这里只保存，真正打开放到绘制/tick 回调里延迟做（那时目录一定就绪）。
@@ -4251,7 +4678,7 @@ void startWorldMesh(const std::string &logPath) {
   };
   static const SigProfile kProfiles[] = {
       // 1.26.71.1：与 70.x 同一代（RenderLevel 仍用 kSigRender70，器件偏移同 70.x）。
-      {"1.26.71.1",
+      {"1.26.71.x",
        {0xA4F8D0C, 0xAD69980, 0xA1ED7D0, 0xA1EDD84, 0xA1EE020, 0xAD31764,
         0x902BCCC, 0},
        kSigMaterial71, {nullptr, kSigRender70}, 5},
@@ -4308,6 +4735,19 @@ void startWorldMesh(const std::string &logPath) {
   for (int i = 0; i < 6; ++i) {
     scanned[i] = scanSignature(resolveFn, kCommon[i]);
   }
+  // RenderLevel 在 70/71 代换了帧布局：kCommon[1] 扫不到时补扫 kSigRender70。
+  if (scanned[1] == 0) {
+    scanned[1] = scanSignature(resolveFn, kSigRender70);
+    if (scanned[1] == 0) {
+      scanned[1] = scanSignature(resolveFn, kSigRender7026);
+    }
+    if (scanned[1] != 0) {
+      gRenderGen.store(2, std::memory_order_relaxed);
+      logLine("RenderLevel 命中 70/71 代专属签名\n");
+    }
+  } else {
+    gRenderGen.store(1, std::memory_order_relaxed);
+  }
 
   std::uintptr_t base = 0;
   std::uintptr_t addr[8] = {};
@@ -4344,8 +4784,10 @@ void startWorldMesh(const std::string &logPath) {
               std::to_string(best) + "/6）\n");
       continue;
     }
-    // 这版的 MatGroup 签名单独扫：它的 adrp 目标随版本变。
-    const std::uintptr_t m = scanSignature(resolveFn, prof.sigMat);
+    // 这版的 MatGroup：先试精确签名，失败再试屏蔽了 ADRP/ADD 立即数的通用骨架。
+    std::uintptr_t m = prof.sigMat != nullptr ? scanSignature(resolveFn, prof.sigMat) : 0;
+    if (!validMatGroupInsn(m)) m = 0;
+    if (m == 0) m = findMatGroupInsn(candBase);
     if (m == 0) {
       logLine(std::string("  ") + prof.name + " MatGroup 未找到\n");
       continue;
@@ -4386,6 +4828,7 @@ void startWorldMesh(const std::string &logPath) {
   // 版本表命中 = 七个函数的机器码逐个对上，比文件大小探测可靠。
   // 立刻据此重算对象偏移，否则 renderer->player 读错字段会让绘制整段跳过。
   if (pickedName != nullptr && std::strcmp(pickedName, "auto") != 0) {
+    gIs7126.store(std::strstr(pickedName, "71.") != nullptr, std::memory_order_relaxed);
     gVersionIs70.store((std::strstr(pickedName, "70.") != nullptr || std::strstr(pickedName, "71.") != nullptr),
                        std::memory_order_relaxed);
     gVersionKnown.store(true, std::memory_order_relaxed);
@@ -4439,20 +4882,8 @@ void startWorldMesh(const std::string &logPath) {
       }
       std::uintptr_t m = 0;
       if (sigOk) {
-        // MatGroup 的 adrp 目标随版本变，两套已知签名都试。
-        m = scanSignature(resolveFn, kSigMaterial70);
-        if (m == 0) {
-          m = scanSignature(resolveFn, kSigMaterial7026);
-        }
-        if (m == 0) {
-          m = scanSignature(resolveFn, kSigMaterial);
-        }
-        if (m == 0) {
-          m = scanSignature(resolveFn, kSigMaterial60);
-        }
-        if (m == 0) {
-          m = scanSignature(resolveFn, kSigMaterial66);
-        }
+        // MatGroup 用通用掩码骨架（忽略 ADRP/ADD 立即数，跨小版本稳定）。
+        m = findMatGroupInsn(autoBase);
       }
       // 公共签名在换代时会整批失效，这里按项补扫专属签名。
       // RenderLevel 是绘制入口、TessBegin 与 TessVertex 是烧写路径，
@@ -4483,6 +4914,9 @@ void startWorldMesh(const std::string &logPath) {
         addr[7] = 0;   // 没有签名可校验的地址一律不猜
         base = autoBase;
         pickedName = "auto";
+        // scanned[1] 若原本是 kSigRender70 补扫得到的，gRenderGen 已在上面置 2；
+        // 若来自 kSigRender 则为 1；若来自 rlAuto 且非 scanned[1]，此处保持已置值。
+        logLine(std::string("auto 代际 rgen=") + std::to_string(gRenderGen.load()) + "\n");
         logLine(std::string("版本表未覆盖，按签名自动推导成功 ") +
                 std::to_string(autoBest) + "/6\n");
       } else {
@@ -4501,6 +4935,7 @@ void startWorldMesh(const std::string &logPath) {
   }
   logLine(std::string("版本表=") + pickedName + " 基址=" + std::to_string(base) +
           "\n");
+  initWorldOffsets();
   for (int i = 0; i < 8; ++i) {
     logLine(std::string("  ") + kNames[i] + "=" + std::to_string(addr[i]) + "\n");
   }
@@ -4508,25 +4943,10 @@ void startWorldMesh(const std::string &logPath) {
   gTessBegin = reinterpret_cast<TessBeginFn>(addr[2]);
   gTessColor = reinterpret_cast<TessColorFn>(addr[3]);
   gTessVertex = reinterpret_cast<TessVertexFn>(addr[4]);
-  // ===== 空间感知：给 Tessellator::vertex 装一层 detour =====
-  // 目的：拿到游戏渲染世界的顶点流，统计玩家周围几何的远近分布。
-  // 风险控制：hook 失败就什么都不做，探针保持关闭，混响退回固定封闭度，
-  // 不影响任何现有功能。
-  if (hookFn != nullptr && gTessVertex != nullptr) {
-    void *orig = nullptr;
-    const int hr = hookFn(reinterpret_cast<void *>(gTessVertex),
-                          reinterpret_cast<void *>(&tessVertexDetour), &orig,
-                          200); // 200 = HookPriority::Normal
-    if (hr == 0 && orig != nullptr) {
-      gTessVertexOrig = reinterpret_cast<TessVertexFn>(orig);
-      gProbeOn.store(true, std::memory_order_relaxed);
-      logLine("空间探针: 顶点流 hook 已装\n");
-    } else {
-      logLine("空间探针: hook 失败 code=" + std::to_string(hr) + "\n");
-    }
-  } else {
-    logLine("空间探针: 缺少 hook 接口，跳过\n");
-  }
+  // 6.7.61：停用全局 Tessellator::vertex 常驻探针 hook，消除对游戏全部顶点流的拦截；
+  // 混响自动退回固定封闭度。
+  gProbeOn.store(false, std::memory_order_relaxed);
+  logLine("空间探针: 6.7.61 已停用顶点 hook\n");
   gRenderMesh = reinterpret_cast<RenderMeshFn>(addr[5]);
 
   // 材质组静态对象地址：ADRP + ADD，跳过 32 字节
@@ -4535,7 +4955,7 @@ void startWorldMesh(const std::string &logPath) {
   std::uint32_t b = 0;
   std::memcpy(&a, reinterpret_cast<void *>(materialAddr), 4);
   std::memcpy(&b, reinterpret_cast<void *>(materialAddr + 4), 4);
-  if ((a & 0x9F00001F) != 0x90000000 || (b & 0xFF8003FF) != 0x91000000) {
+  if (!validMatGroupInsn(materialAddr)) {
     logLine("材质组指令形态不符，禁用世界歌词\n");
     return;
   }
@@ -4554,20 +4974,35 @@ void startWorldMesh(const std::string &logPath) {
   gMaterialGroup = reinterpret_cast<void *>(group);
   logLine("材质组=" + std::to_string(group) + "\n");
 
-  const int rcTick = hookFn(reinterpret_cast<void *>(addr[0]),
-                            reinterpret_cast<void *>(&tickHook),
-                            reinterpret_cast<void **>(&gOrigTick), 200);
-  logLine("hook NormalTick rc=" + std::to_string(rcTick) + "\n");
-  if (rcTick != 0 || gOrigTick == nullptr) {
-    return;
+  {
+    std::ifstream in((gLogPathHint.substr(0, gLogPathHint.find_last_of('/'))) + "/cape_diag.txt");
+    int v = 3;
+    if (in >> v) { if ((v >= 0 && v <= 3) || v == 9) gCapeDiagMode = v; }
+  }
+  logLine("3D状态: cape_diag mode=" + std::to_string(gCapeDiagMode) + "\n");
+
+  if (gCapeDiagMode == 2 || gCapeDiagMode == 3) {
+    const int rcTick = hookFn(reinterpret_cast<void *>(addr[0]),
+                              reinterpret_cast<void *>(&tickHook),
+                              reinterpret_cast<void **>(&gOrigTick), 200);
+    logLine("hook NormalTick rc=" + std::to_string(rcTick) + "\n");
+    if (rcTick != 0 || gOrigTick == nullptr) {
+      return;
+    }
+  } else {
+    logLine("3D状态: 本模式跳过 hook NormalTick\n");
   }
 
-  const int rcRender = hookFn(reinterpret_cast<void *>(addr[1]),
-                              reinterpret_cast<void *>(&renderHook),
-                              reinterpret_cast<void **>(&gOrigRender), 200);
-  logLine("hook RenderLevel rc=" + std::to_string(rcRender) + "\n");
-  if (rcRender != 0 || gOrigRender == nullptr) {
-    return;
+  if (gCapeDiagMode == 1 || gCapeDiagMode == 3) {
+    const int rcRender = hookFn(reinterpret_cast<void *>(addr[1]),
+                                reinterpret_cast<void *>(&renderHook),
+                                reinterpret_cast<void **>(&gOrigRender), 200);
+    logLine("hook RenderLevel rc=" + std::to_string(rcRender) + "\n");
+    if (rcRender != 0 || gOrigRender == nullptr) {
+      return;
+    }
+  } else {
+    logLine("3D状态: 本模式跳过 hook RenderLevel\n");
   }
 
   // UI 层的绘制入口：先只挂上去看调用情况，确认稳定再往里画东西。
@@ -4695,6 +5130,25 @@ void setWorldRing(float inner, float outer) {
 }
 
 void setMeshEnabled(bool enabled) { gEnabled.store(enabled); }
+void setWorldSafeMode(bool on) { gSafeRender.store(on, std::memory_order_relaxed); }
+
+// 6.7.71：设置里的「删除日志」按钮——截断并重开 world_mesh.log（文件句柄在本进程）。
+void resetWorldLog() {
+  std::lock_guard<std::mutex> lock(gLogMutex);
+  if (gLog != nullptr) {
+    std::fclose(gLog);
+    gLog = nullptr;
+  }
+  if (!gLogPathHint.empty()) {
+    gLog = std::fopen(gLogPathHint.c_str(), "w");
+    if (gLog != nullptr) {
+      static const char *kHead = "=== 日志已清空重开 ===\n";
+      std::fwrite(kHead, 1, std::strlen(kHead), gLog);
+      std::fflush(gLog);
+    }
+  }
+}
+
 
 // HudUi 每帧送来当前歌词
 void setWorldText(const std::string &text) { setMeshLine(text); }
@@ -4703,7 +5157,12 @@ void setWorldWordPop(bool on) {
   gWordPop.store(on, std::memory_order_relaxed);
 }
 void setWorldPopPreset(int v) {
-  gPopPreset.store(std::max(0, std::min(2, v)), std::memory_order_relaxed);
+  // 6.7.103：0..2 旧预设；3..9 新增逐字入场动效
+  gPopPreset.store(std::max(0, std::min(9, v)), std::memory_order_relaxed);
+}
+// 6.7.103：歌词配色（0 纯色 / 1 水平渐变 / 2 彩虹 / 3 极光）
+void setWorldGrad(int mode) {
+  gGradMode.store(std::max(0, std::min(3, mode)), std::memory_order_relaxed);
 }
 void setWorldExitPreset(int v) {
   gExitPreset.store(std::max(0, std::min(4, v)), std::memory_order_relaxed);
@@ -4714,6 +5173,13 @@ void setWorldScheme(int v) {
 
 void setWorldGlow(bool on) {
   gGlow.store(on, std::memory_order_relaxed);
+}
+// 6.7.105：逐字闪粒 / RGB 分裂开关
+void setWorldSparkle(bool on) {
+  gSparkle.store(on, std::memory_order_relaxed);
+}
+void setWorldRgbSplit(bool on) {
+  gRgbSplit.store(on, std::memory_order_relaxed);
 }
 void setWorldGlowStrength(float s) {
   if (s < 0.0f) s = 0.0f;

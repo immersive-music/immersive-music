@@ -354,6 +354,41 @@ final class FormState {
      * 每个写入都用 `has()` 探一下角色是否存在——三种形态的控件集合不同
      * （单行条没有列表和开关），不存在就跳过，**不当作错误**。
      */
+    /** 6.7.110：只把行封面数组同步给自绘列表，不做整棵 bind。
+     *  封面是后台逐行下载回来的；每来一张就 bind 一次，
+     *  列表会跟着整棵重绑（选中行滚动、跑马灯重置…），
+     *  看起来就是“封面忽出忽没”的闪烁。 */
+    static void bindCovers(PanelView view, UiState state) {
+        if (view == null || state == null) return;
+        final View listView = view.find(PanelView.ROLE_LIST);
+        final ComponentFactory.CanvasList list = findCanvasList(listView);
+        if (list == null) return;
+        final boolean plMode = state.showingPlaylists();
+        final boolean inPl = state.favInPlaylist;
+        final int svKind = state.searchSubKind;
+        final boolean subList = svKind == 1 || svKind == 2;
+        final boolean withBack = inPl || svKind == 3 || svKind == 4;
+        final String[] q = state.visibleQueue();
+        final int qLen = q.length;
+        final String[] baseCov = state.rowCovers == null ? new String[0] : state.rowCovers;
+        if (subList || plMode) {
+            list.setItemCovers(new String[0]);
+        } else if (withBack) {
+            final String[] backCov = new String[qLen + 2];
+            for (int ci = 0; ci < qLen && ci < baseCov.length; ++ci) {
+                backCov[ci + 1] = baseCov[ci] == null ? "" : baseCov[ci];
+            }
+            list.setItemCovers(backCov);
+        } else {
+            final String[] covRows = new String[qLen];
+            for (int ci = 0; ci < qLen; ++ci) {
+                covRows[ci] = ci < baseCov.length && baseCov[ci] != null ? baseCov[ci] : "";
+            }
+            list.setItemCovers(covRows);
+        }
+        list.setCoversOn(state.listCoverOn);
+    }
+
     static void bind(PanelView view, UiState state) {
         if (view == null || state == null) {
             return;
@@ -467,6 +502,7 @@ final class FormState {
             final int qLen = q.length;
             final String[] baseSrc = state.rowSources == null ? new String[0] : state.rowSources;
             final String[] baseStatus = state.rowStatuses == null ? new String[0] : state.rowStatuses;
+            final String[] baseCov = state.rowCovers == null ? new String[0] : state.rowCovers;
             final String[] subNames = state.searchSubNames == null
                     ? new String[0] : state.searchSubNames;
             if (subList) {
@@ -478,11 +514,13 @@ final class FormState {
                 list.setItems(shown);
                 list.setItemSources(new String[0]);
                 list.setItemStatuses(new String[0]);
+                list.setItemCovers(new String[0]);
                 list.setSelected(-1);
             } else if (plMode) {
                 list.setItems(state.playlists);
                 list.setItemSources(new String[0]);
                 list.setItemStatuses(new String[0]);
+                list.setItemCovers(new String[0]);
                 list.setSelected(-1);
             } else if (withBack) {
                 // 歌单内曲目层 / 专辑·歌手曲目层：上下各一行返回
@@ -500,6 +538,11 @@ final class FormState {
                 }
                 list.setItemSources(backSrc);
                 list.setItemStatuses(backStatus);
+                final String[] backCov = new String[shown.length];
+                for (int ci = 0; ci < qLen && ci < baseCov.length; ++ci) {
+                    backCov[ci + 1] = baseCov[ci] == null ? "" : baseCov[ci];
+                }
+                list.setItemCovers(backCov);
                 // 6.5.18：带返回行的列表也要高亮正在播放那一行（+1 是顶部返回行）。
                 list.setSelected(state.queueView
                         ? (state.hasIndex() ? state.queueIndex + 1 : -1)
@@ -515,6 +558,11 @@ final class FormState {
                 }
                 list.setItemSources(srcRows);
                 list.setItemStatuses(statusRows);
+                final String[] covRows = new String[qLen];
+                for (int ci = 0; ci < qLen; ++ci) {
+                    covRows[ci] = ci < baseCov.length && baseCov[ci] != null ? baseCov[ci] : "";
+                }
+                list.setItemCovers(covRows);
                 // 6.5.18：队列视图按 queueIndex 高亮；浏览列表改按「曲目身份」
                 // （后端用 locator 精确比对算好的 rowPlaying）高亮，不再一律不亮。
                 list.setSelected(state.queueView
@@ -536,6 +584,7 @@ final class FormState {
                     favFlags[off + fi] = rf.charAt(fi) == '1';
                 }
             }
+            bindCovers(view, state);   // 6.7.110：改走同一个函数，做完这两件事。
             list.setFavStates(favFlags);
             list.setOnRowTapListener(new ComponentFactory.CanvasList.RowTapListener() {
                 @Override
