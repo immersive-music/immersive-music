@@ -1,4 +1,4 @@
-# Immersive Music 6.7.57
+# Immersive Music 6.7.133
 
 **English** · [简体中文](README.zh-CN.md)
 
