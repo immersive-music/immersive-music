@@ -1,6 +1,6 @@
 format = 4
 id = "github.com/immersive-music/immersive-music"
-version = "6.7.127"
+version = "6.7.133"
 
 [info]
 name = "沉浸播放"
@@ -15,4 +15,4 @@ preserve = ["mods/沉浸播放/config/"]
 
 [[variants."".assets]]
 type = "mcmod"
-urls = ["https://github.com/immersive-music/immersive-music/releases/download/v{{version}}/immersive-music-6.7.127.mcmod"]
+urls = ["https://github.com/immersive-music/immersive-music/releases/download/v{{version}}/immersive-music-6.7.133.mcmod"]

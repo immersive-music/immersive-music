@@ -278,6 +278,8 @@ final class UiState {
     int qrModules;
     String qrStatus = "";
     boolean reverbOn;
+    /** 6.7.129：混响强度 0..100。 */
+    int reverbAmt = 50;
     boolean uploadOn;
     boolean miniOff;
     /** 小面板是否切换成只显示封面的极简 mini。 */

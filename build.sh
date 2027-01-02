@@ -30,6 +30,9 @@ mkdir -p "$ROOT/build/classes" "$ROOT/build/dex" "$ROOT/build/stubs" "$ROOT/dist
   "$ROOT/src/java/com/immersive/rewrite/World.java" \
   "$ROOT/src/java/com/immersive/rewrite/MusicHttp.java" \
   "$ROOT/src/java/com/immersive/rewrite/AccountStore.java" \
+  "$ROOT/src/java/com/immersive/rewrite/ReverbDsp.java" \
+  "$ROOT/src/java/com/immersive/rewrite/PcmPlayer.java" \
+  "$ROOT/src/java/com/immersive/rewrite/ModPlayer.java" \
   "$ROOT/src/java/com/immersive/rewrite/Backend.java"
 "$JAVA" -cp "$D8_JAR" com.android.tools.r8.D8 \
   --release --lib "$ANDROID_JAR" --lib "$ROOT/build/stubs.jar" --min-api 26 \

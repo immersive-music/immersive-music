@@ -2390,7 +2390,7 @@ final class LegacyLayout {
         addSwitchRow(panel, ctx, "关闭中面板（精简）", "mini.toggle", state.miniOff);
         // 6.7.104：播放队列模式（合并自协作者 6.6.20 的 ui_queue_mode）
         addGroupTitle(panel, ctx, "播放队列模式");
-        addChoiceRow(panel, ctx, "单级（直接加入播放队列）", "queue.mode=0", state.queueMode == 0);
+        addChoiceRow(panel, ctx, "单级（队列不分层）", "queue.mode=0", state.queueMode == 0);
         addChoiceRow(panel, ctx, "二级（命名队列）", "queue.mode=1", state.queueMode == 1);
         addSwitchRow(panel, ctx, "打开容器/暂停页隐藏面板", "guiGate.toggle",
                 state.hideOnContainer);
@@ -2585,7 +2585,51 @@ final class LegacyLayout {
     }
 
     private static void fillAudioSheet(Context ctx, LinearLayout body, final UiState state) {
-        // 音效与混音：实际处理已删除，仅保留设置入口和空页面占位。
+        // 6.7.129：混响（走自写播放内核）。关 = 系统播放器（原音质）；开 = 自写内核 + PCM 混响。
+        addGroupTitle(body, ctx, "混响");
+        addSwitchRow(body, ctx, "混响", "reverb.toggle", state.reverbOn);
+        addReverbAmtRow(body, ctx, state.reverbAmt);
+        final TextView hint = label(ctx,
+                "开启混响后改用自写内核（MediaCodec + AudioTrack）在 PCM 上叠加混响；关闭时用系统播放器",
+                10.5f, C_TEXT_MUTED, false);
+        hint.setSingleLine(false);
+        hint.setPadding(D(ctx, 2f), 0, D(ctx, 2f), D(ctx, 6f));
+        body.addView(hint, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    /** 6.7.129：混响强度滑块（0..100）。 */
+    private static void addReverbAmtRow(LinearLayout parent, final Context ctx, int value) {
+        final LinearLayout box = new LinearLayout(ctx);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final TextView tv = label(ctx, "混响强度", 12f, C_TEXT_DIM, false);
+        tv.setText(Lang.t("混响强度") + " " + clampPctInt(value) + "%");
+        box.addView(tv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        final ComponentFactory.CanvasProgress sl =
+                new ComponentFactory.CanvasProgress(ctx, false, clampPctInt(value));
+        sl.setBarHeightPx(D(ctx, 4f));
+        sl.setTicks(false);
+        sl.setShowThumb(true);
+        sl.setSeekListener(new ComponentFactory.CanvasProgress.SeekListener() {
+            @Override
+            public void onSeek(int percent, boolean committed) {
+                final int pct = clampPctInt(percent);
+                tv.setText(Lang.t("混响强度") + " " + pct + "%");
+                UiShell.reverbAmtChanged(pct, committed);
+            }
+        });
+        box.addView(sl, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, D(ctx, 44f)));
+        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = D(ctx, 4f);
+        lp.bottomMargin = D(ctx, 2f);
+        parent.addView(box, lp);
+    }
+
+    private static int clampPctInt(int v) {
+        return Math.max(0, Math.min(100, v));
     }
 
     private static void fillWorldSheet(Context ctx, LinearLayout body, UiState state) {

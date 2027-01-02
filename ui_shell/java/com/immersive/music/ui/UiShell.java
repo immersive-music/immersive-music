@@ -748,6 +748,18 @@ public final class UiShell {
 
     static final String[] TRANS_LANG_LABELS = {"中文", "English", "日本語", "한국어", "Русский"};
 
+    /** 6.7.129：混响强度回显（设置→播放→音效与混音）。 */
+    public static void setReverbAmt(int pct) {
+        sState.reverbAmt = clampPct(pct);
+    }
+
+    /** 6.7.129：拖动混响强度滑块（松手时下发后端）。 */
+    static void reverbAmtChanged(int pct, boolean committed) {
+        pct = clampPct(pct);
+        sState.reverbAmt = pct;
+        if (committed) dispatchAction("reverbamt=" + pct);
+    }
+
     /** 6.7.69：歌词翻译目标语言回显。 */
     public static void setTransLangIndex(int idx) {
         idx = Math.max(0, Math.min(TRANS_LANG_LABELS.length - 1, idx));

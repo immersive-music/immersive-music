@@ -6,7 +6,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.media.AudioManager;
-import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -60,9 +59,9 @@ public final class Backend {
     private static Activity sActivity;
     private static Handler sMain;
     private static boolean sMounted, sInited;
-    private static MediaPlayer sPlayer;
-    /** 6.7.55：切歌时暂存上一台 MediaPlayer，新歌真正 prepare 成功才释放；新歌失败直接切回它恢复上一首播放（不动列表）。 */
-    private static MediaPlayer sParkedPlayer;
+    private static ModPlayer sPlayer;
+    /** 6.7.55：切歌时暂存上一台 ModPlayer，新歌真正 prepare 成功才释放；新歌失败直接切回它恢复上一首播放（不动列表）。 */
+    private static ModPlayer sParkedPlayer;
     private static int sParkedSrc = -1;
     private static String sParkedId = "";
     private static int sParkedIdx = -1;
@@ -104,6 +103,8 @@ public final class Backend {
     private static boolean sQueueView;
     private static int sAlpha = 85;
     private static boolean sGuiGate, sReverb, sUpload, sMiniOff, sMiniCover, sAutoPlay, sContinue, sEnglish;
+    /** 6.7.129：混响强度 0..100（prefs ui_reverb_amt），配合 ui_reverb 开关使用。 */
+    private static int sReverbAmt = 50;
     /** 6.7.108：界面语言 0 中 / 1 英 / 2 日 / 3 韩 / 4 俄。 */
     private static int sLangIdx = 0;
     /** 6.7.69：歌词翻译目标语言：0 中文 1 English 2 日本語 3 한국어 4 Русский。 */
@@ -536,6 +537,8 @@ public final class Backend {
             sLoop = sPlayMode == 3;
             sAlpha = clampPct(sPrefs.getInt("ui_alpha", sAlpha));
             sReverb = sPrefs.getBoolean("ui_reverb", sReverb);
+            sReverbAmt = clampPct(sPrefs.getInt("ui_reverb_amt", sReverbAmt));
+            ModPlayer.setReverb(sReverb, sReverbAmt);
             sUpload = sPrefs.getBoolean("ui_upload", sUpload);
             sMiniOff = sPrefs.getBoolean("ui_mini", sMiniOff);
             sMiniCover = sPrefs.getBoolean("ui_mini_cover", sMiniCover);
@@ -611,6 +614,7 @@ public final class Backend {
                     .putInt("ui_playmode", sPlayMode)
                     .putInt("ui_alpha", sAlpha)
                     .putBoolean("ui_reverb", sReverb)
+                    .putInt("ui_reverb_amt", sReverbAmt)
                     .putBoolean("ui_upload", sUpload)
                     .putBoolean("ui_mini", sMiniOff)
                     .putBoolean("ui_mini_cover", sMiniCover)
@@ -763,6 +767,7 @@ public final class Backend {
             UiShell.setCover("");
             UiShell.setRowFavs("");
             UiShell.setMineToggles(sReverb, sUpload, sMiniOff);
+            scrubOldLogsOnce();   // 6.7.132：老版本写下的明文令牌/邮箱洗一遍
             UiShell.setMiniCover(sMiniCover);
             UiShell.setGuiGate(sGuiGate ? 1 : 0);
             UiShell.setWorld(sWorldMask, sDist, sLift, sPx, sAdapt, sDelay, sGlow, sGround, sWorldColor);
@@ -1004,7 +1009,7 @@ public final class Backend {
             final File f = new File(sModRoot, "ui_action.log");
             rotateIfBig(f, 2L * 1024 * 1024);
             final StringBuilder sb = new StringBuilder();
-            sb.append(msg).append((char) 10);
+            sb.append(sanitizeLog(msg)).append((char) 10);
             final FileOutputStream fo = new FileOutputStream(f, true);
             fo.write(sb.toString().getBytes("UTF-8"));
             fo.close();
@@ -2335,7 +2340,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         throw new Exception("取流第3次失败: " + last);
     }
 
-    /** 6.5.61：googlevideo 直链 MediaPlayer 打不开（what=1/-2147483648），改为下载到本地再播。 */
+    /** 6.5.61：googlevideo 直链 ModPlayer 打不开（what=1/-2147483648），改为下载到本地再播。 */
     private static final java.util.Map<String, Object> sStreamDlLocks = new java.util.concurrent.ConcurrentHashMap<>();
     private static String ytDownloadStream(String url, String cacheKey) throws Exception {
         File dir = new File(sDataDir, "stream");
@@ -4115,19 +4120,19 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             sMain.post(new Runnable() {
                 @Override public void run() {
                     try {
-                        final MediaPlayer mp = new MediaPlayer();
+                        final ModPlayer mp = new ModPlayer();
                         mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
                         java.util.HashMap<String, String> h = new java.util.HashMap<>();
                         h.put("User-Agent", "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip");
                         mp.setDataSource(sActivity, android.net.Uri.parse(url), h);
-                        mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                            @Override public void onPrepared(MediaPlayer p) {
+                        mp.setOnPreparedListener(new ModPlayer.OnPreparedListener() {
+                            @Override public void onPrepared(ModPlayer p) {
                                 spDiag("ytMP prepared dur=" + p.getDuration());
                                 try { p.release(); } catch (Throwable ignored) {}
                             }
                         });
-                        mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                            @Override public boolean onError(MediaPlayer p, int what, int extra) {
+                        mp.setOnErrorListener(new ModPlayer.OnErrorListener() {
+                            @Override public boolean onError(ModPlayer p, int what, int extra) {
                                 spDiag("ytMP error what=" + what + " extra=" + extra);
                                 try { p.release(); } catch (Throwable ignored) {}
                                 return true;
@@ -4145,17 +4150,17 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             sMain.post(new Runnable() {
                 @Override public void run() {
                     try {
-                        final MediaPlayer mp = new MediaPlayer();
+                        final ModPlayer mp = new ModPlayer();
                         mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
                         mp.setDataSource(path);
-                        mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                            @Override public void onPrepared(MediaPlayer p) {
+                        mp.setOnPreparedListener(new ModPlayer.OnPreparedListener() {
+                            @Override public void onPrepared(ModPlayer p) {
                                 spDiag("ytMPfile prepared dur=" + p.getDuration());
                                 try { p.release(); } catch (Throwable ignored) {}
                             }
                         });
-                        mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                            @Override public boolean onError(MediaPlayer p, int what, int extra) {
+                        mp.setOnErrorListener(new ModPlayer.OnErrorListener() {
+                            @Override public boolean onError(ModPlayer p, int what, int extra) {
                                 spDiag("ytMPfile error what=" + what + " extra=" + extra);
                                 try { p.release(); } catch (Throwable ignored) {}
                                 return true;
@@ -4173,17 +4178,17 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             sMain.post(new Runnable() {
                 @Override public void run() {
                     try {
-                        final MediaPlayer mp = new MediaPlayer();
+                        final ModPlayer mp = new ModPlayer();
                         mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
                         mp.setDataSource(sActivity, android.net.Uri.parse(url));
-                        mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                            @Override public void onPrepared(MediaPlayer p) {
+                        mp.setOnPreparedListener(new ModPlayer.OnPreparedListener() {
+                            @Override public void onPrepared(ModPlayer p) {
                                 spDiag("ytMPnohdr prepared dur=" + p.getDuration());
                                 try { p.release(); } catch (Throwable ignored) {}
                             }
                         });
-                        mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                            @Override public boolean onError(MediaPlayer p, int what, int extra) {
+                        mp.setOnErrorListener(new ModPlayer.OnErrorListener() {
+                            @Override public boolean onError(ModPlayer p, int what, int extra) {
                                 spDiag("ytMPnohdr error what=" + what + " extra=" + extra);
                                 try { p.release(); } catch (Throwable ignored) {}
                                 return true;
@@ -4197,7 +4202,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     }
 
     private static void selfTest() {
-        spDiag("SELFTEST 6.7.127 start");
+        spDiag("SELFTEST 6.7.133 start");
         try { spDiag("activity=" + (sActivity == null ? "null" : sActivity.getClass().getName())); }
         catch (Throwable ignored) {}
         try {
@@ -4334,19 +4339,19 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             sMain.post(new Runnable() {
                 @Override public void run() {
                     try {
-                        final MediaPlayer mp = new MediaPlayer();
+                        final ModPlayer mp = new ModPlayer();
                         mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
                         java.util.HashMap<String, String> h = new java.util.HashMap<>();
                         h.put("User-Agent", "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip");
                         mp.setDataSource(sActivity, android.net.Uri.parse(u), h);
-                        mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                            @Override public void onPrepared(MediaPlayer p) {
+                        mp.setOnPreparedListener(new ModPlayer.OnPreparedListener() {
+                            @Override public void onPrepared(ModPlayer p) {
                                 spDiag("ytMP2 prepared dur=" + p.getDuration());
                                 try { p.release(); } catch (Throwable ignored) {}
                             }
                         });
-                        mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                            @Override public boolean onError(MediaPlayer p, int what, int extra) {
+                        mp.setOnErrorListener(new ModPlayer.OnErrorListener() {
+                            @Override public boolean onError(ModPlayer p, int what, int extra) {
                                 spDiag("ytMP2 error what=" + what + " extra=" + extra);
                                 try { p.release(); } catch (Throwable ignored) {}
                                 return true;
@@ -4359,13 +4364,63 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         } catch (Throwable t) { spDiag("ytMP2 ytStream FAIL " + t); }
     }
 
+    /** 6.7.131：日志脱敏——日志会被玩家贴到 issue / 群里，不能带邮箱、URL 令牌、账号数字。 */
+    private static String sanitizeLog(String s) {
+        if (s == null || s.isEmpty()) return "";
+        String out = s;
+        try {
+            out = out.replaceAll("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", "***@***");
+            out = out.replaceAll("(?i)([?&](?:token|access_token|refresh_token|id_token|auth|code|sessionid|interact_ref|hash|sidt|ssdc|part|state|sp_dc|password|ubi|flow_id|email|key|signature)=)[^&\\s|]+", "$1***");
+            out = out.replaceAll("collection_\\d+_\\d+_", "collection_*_*_");
+            // 6.7.132：URL 编码后的同名参数（%26part%3D…）能绕过上面的正则，补一条
+            out = out.replaceAll("(?i)(%26|&|\\?)((?:token|access_token|refresh_token|id_token|auth|code|sessionid|interact_ref|hash|sidt|ssdc|part|state|sp_dc|password|ubi|flow_id|email|key|signature))%3D[^&\\s|]+", "$1$2%3D***");
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    /** 6.7.132：端上旧日志（6.7.131 之前写的）里还有明文邮箱 / URL 令牌 / 酷狗账号数字，
+     *  导出日志或发群里仍会泄露 → 启动时一次性洗一遍。 */
+    private static void scrubOldLogsOnce() {
+        try {
+            if (sPrefs != null && sPrefs.getBoolean("log_scrub_67132", false)) return;
+            final java.util.ArrayList<File> files = new java.util.ArrayList<>();
+            if (sModRoot != null && !sModRoot.isEmpty()) {
+                files.add(new File(sModRoot, "sp_login.log"));
+                files.add(new File(sModRoot, "sp_login.log.1"));
+                files.add(new File(sModRoot, "ui_action.log"));
+                files.add(new File(sModRoot, "ui_action.log.1"));
+            }
+            if (sDataDir != null && !sDataDir.isEmpty()) {
+                files.add(new File(sDataDir, "fav.log"));
+            }
+            int n = 0;
+            for (int i = 0; i < files.size(); i++) {
+                final File f = files.get(i);
+                if (f == null || !f.isFile() || f.length() <= 0 || f.length() > 8L * 1024 * 1024) continue;
+                try {
+                    final String old = readText(f, 8000000);
+                    final String now = sanitizeLog(old);
+                    if (now.equals(old)) continue;
+                    final File tmp = new File(f.getAbsolutePath() + ".scrb");
+                    final FileOutputStream fo = new FileOutputStream(tmp);
+                    fo.write(now.getBytes("UTF-8"));
+                    fo.close();
+                    if (tmp.renameTo(f)) n++;
+                    else tmp.delete();
+                } catch (Throwable ignored) {}
+            }
+            if (sPrefs != null) sPrefs.edit().putBoolean("log_scrub_67132", true).apply();
+            if (n > 0) spDiag("scrubOldLogs washed " + n);
+        } catch (Throwable ignored) {}
+    }
+
     private static void spDiag(String msg) {
         try {
             if (sModRoot == null || sModRoot.isEmpty()) return;
             final File f = new File(sModRoot, "sp_login.log");
             rotateIfBig(f, 2L * 1024 * 1024);
             final StringBuilder sb = new StringBuilder();
-            sb.append(msg).append((char) 10);
+            sb.append(sanitizeLog(msg)).append((char) 10);
             final FileOutputStream fo = new FileOutputStream(f, true);
             fo.write(sb.toString().getBytes("UTF-8"));
             fo.close();
@@ -5240,10 +5295,27 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         if (body == null) return "";
         String b = body.replace("\\/", "/");
         Matcher m = Pattern.compile("\"url\"\\s*:\\s*\\[?\\s*\"(https?://[^\"]+)\"").matcher(b);
-        if (m.find()) return m.group(1);
+        while (m.find()) {
+            final String u = m.group(1);
+            if (!looksLikeImageUrl(u)) return u;
+        }
+        // 6.7.130：兜底正则会把封面图当音频地址（日志已坐实：
+        //   pcm openExtractor FAIL uri=http://imge.kugou.com/...jpg）。图片一律不认。
         m = Pattern.compile("https?://[^\"\\s]+").matcher(b);
-        if (m.find()) return m.group();
+        while (m.find()) {
+            final String u = m.group();
+            if (!looksLikeImageUrl(u)) return u;
+        }
         return "";
+    }
+
+    private static boolean looksLikeImageUrl(String u) {
+        if (u == null || u.isEmpty()) return false;
+        String l = u.toLowerCase();
+        final int q = l.indexOf('?');
+        if (q >= 0) l = l.substring(0, q);
+        return l.endsWith(".jpg") || l.endsWith(".jpeg") || l.endsWith(".png")
+                || l.endsWith(".webp") || l.endsWith(".gif") || l.endsWith(".bmp");
     }
     private static String kgStream(String id) throws Exception {
         return kgStreamFor(sSource, id);
@@ -6011,7 +6083,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
 
 
     private static void releaseParkedPlayer() {
-        final MediaPlayer p = sParkedPlayer;
+        final ModPlayer p = sParkedPlayer;
         sParkedPlayer = null;
         if (p != null) { try { p.release(); } catch (Throwable ignored) {} }
     }
@@ -6023,7 +6095,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         sParkedId = sPlayId == null ? "" : sPlayId;
         sParkedIdx = sIndex;
         sParkedPos = 0;
-        final MediaPlayer cur = sPlayer;
+        final ModPlayer cur = sPlayer;
         sPlayer = null;
         if (cur != null) {
             sParkedPlayer = cur;
@@ -6095,7 +6167,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                             : ((sIndex >= 0 && sIndex < T.size()) ? T.get(sIndex) : "");
                     favLog("playFailNext seq=" + seq + " reason=" + why + " failed=" + failedTitle + " streak=" + sFailStreak);
                     spDiag("PLAY_FAIL why=" + why + " title=" + failedTitle + " streak=" + sFailStreak);
-                    final MediaPlayer bad = sPlayer;
+                    final ModPlayer bad = sPlayer;
                     sPlayer = null;
                     if (bad != null) { try { bad.release(); } catch (Throwable ignored) {} }
                     releaseParkedPlayer();
@@ -6133,13 +6205,13 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         final int resumeAt = (sResumeIdx >= 0 && sResumeIdx == sIndex) ? sResumePos : 0;
         sResumeIdx = -1;
         try {
-            final MediaPlayer mp = new MediaPlayer();
+            final ModPlayer mp = new ModPlayer();
             sPlayer = mp;
             mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
             if (url != null && url.startsWith("/")) mp.setDataSource(url);
             else mp.setDataSource(sActivity, Uri.parse(url), headersOf(headers));
-            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                @Override public void onPrepared(MediaPlayer p) {
+            mp.setOnPreparedListener(new ModPlayer.OnPreparedListener() {
+                @Override public void onPrepared(ModPlayer p) {
                     if (seq != sPlaySeq || p != sPlayer) {
                         try { p.release(); } catch (Throwable ignored) {}
                         return;
@@ -6158,11 +6230,11 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     applyState();
                 }
             });
-            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
-                @Override public void onCompletion(MediaPlayer p) { sPlaying = false; next(true); }
+            mp.setOnCompletionListener(new ModPlayer.OnCompletionListener() {
+                @Override public void onCompletion(ModPlayer p) { sPlaying = false; next(true); }
             });
-            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                @Override public boolean onError(MediaPlayer p, int what, int extra) {
+            mp.setOnErrorListener(new ModPlayer.OnErrorListener() {
+                @Override public boolean onError(ModPlayer p, int what, int extra) {
                     sPlaying = false; sPrepared = false;
                     favLog("playRemote onError what=" + what + " extra=" + extra + " seq=" + seq);
                     spDiag("playRemote onError what=" + what + " extra=" + extra + " seq=" + seq);
@@ -6178,7 +6250,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     }
 
     /** 6.7.120：YouTube 音频（源 5 / 源 6）的播放入口——字节流由 YtStreamSource 提供，
-     *  不再让系统 MediaPlayer 自己去抓 HTTP。取不到流就直接失败跳下一首，没有回退分支。 */
+     *  不再让系统 ModPlayer 自己去抓 HTTP。取不到流就直接失败跳下一首，没有回退分支。 */
     private static void playYtAudio(final String url, final String cacheKey) {
         final long t0 = System.currentTimeMillis();
         final int seq = sPlaySeq;
@@ -6187,12 +6259,12 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         sResumeIdx = -1;
         try {
             final YtStreamSource src = new YtStreamSource(url, ytUaForUrl(url), ytClenForUrl(url), cacheKey);
-            final MediaPlayer mp = new MediaPlayer();
+            final ModPlayer mp = new ModPlayer();
             sPlayer = mp;
             mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
             mp.setDataSource(src);
-            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                @Override public void onPrepared(MediaPlayer p) {
+            mp.setOnPreparedListener(new ModPlayer.OnPreparedListener() {
+                @Override public void onPrepared(ModPlayer p) {
                     if (seq != sPlaySeq || p != sPlayer) {
                         try { p.release(); } catch (Throwable ignored) {}
                         return;
@@ -6212,11 +6284,11 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     applyState();
                 }
             });
-            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
-                @Override public void onCompletion(MediaPlayer p) { sPlaying = false; next(true); }
+            mp.setOnCompletionListener(new ModPlayer.OnCompletionListener() {
+                @Override public void onCompletion(ModPlayer p) { sPlaying = false; next(true); }
             });
-            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                @Override public boolean onError(MediaPlayer p, int what, int extra) {
+            mp.setOnErrorListener(new ModPlayer.OnErrorListener() {
+                @Override public boolean onError(ModPlayer p, int what, int extra) {
                     sPlaying = false; sPrepared = false;
                     favLog("ytSrc onError what=" + what + " extra=" + extra + " seq=" + seq);
                     spDiag("ytSrc onError what=" + what + " extra=" + extra + " seq=" + seq
@@ -6248,11 +6320,11 @@ private static byte[] ytHttpBytes(String url) throws Exception {
 
     /**
      * 6.7.120：YouTube 音频数据源（android.media.MediaDataSource）。
-     *   HTTP 这一层从系统 MediaPlayer 手里拿回来，由我们自己发：
+     *   HTTP 这一层从系统 ModPlayer 手里拿回来，由我们自己发：
      *     - UA 用取流时那条（sYtUrlMeta）；自己发 Range: bytes=0-；
      *     - 顺序下载边下边播：readAt 等数据到位后从本地文件读给解码器；
      *     - 下完把 .part 改名成 .m4a；同一个 cacheKey 下次进来直接读这个文件，不联网也不取流。
-     *   所有播放只有一条路：ytStream 直链 → 本数据源 → MediaPlayer。
+     *   所有播放只有一条路：ytStream 直链 → 本数据源 → ModPlayer。
      */
     /** 6.7.123：数据源正在下当前曲（预缓存等它下完再开始，不抢带宽）。 */
     private static volatile boolean sYtStreamBusy = false;
@@ -6425,7 +6497,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             if (size <= 0) return 0;
             synchronized (mLock) {
                 // 6.7.123：只等数据，不设超时假 EOF。以前等 30 秒就 return -1，
-                // MediaPlayer 当成了文件结束 → onCompletion → 下一首 → 进度条归零。
+                // ModPlayer 当成了文件结束 → onCompletion → 下一首 → 进度条归零。
                 long waited = 0L;
                 long mark = 0L;
                 while (!mClosed && !mDone && position + size > mHave) {
@@ -7688,6 +7760,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         pushPlaylistSheet();
         try { UiShell.setFavPosLabel(favTargetLabel(sSource)); } catch (Throwable ignored) {}
         try { UiShell.setTransLangIndex(sTransLang); } catch (Throwable ignored) {}
+        try { UiShell.setReverbAmt(sReverbAmt); } catch (Throwable ignored) {}
     }
 
     /** 播放列表滑层的行（“标题 — 艺术家 · 专辑”），与左栏余量无关。6.5.20 */
@@ -7807,17 +7880,17 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         releaseParkedPlayer();
         syncNowTrackUi();
         try {
-            final MediaPlayer mp = new MediaPlayer();
+            final ModPlayer mp = new ModPlayer();
             sPlayer = mp;
             mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
-            // 6.5.95：SAF 目录里的歌是 content:// URI，MediaPlayer 要用带 Context 的 setDataSource
+            // 6.5.95：SAF 目录里的歌是 content:// URI，ModPlayer 要用带 Context 的 setDataSource
             if (path != null && path.startsWith("content://")) {
                 mp.setDataSource(sActivity, Uri.parse(path));
             } else {
                 mp.setDataSource(path);
             }
-            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                @Override public void onPrepared(MediaPlayer p) {
+            mp.setOnPreparedListener(new ModPlayer.OnPreparedListener() {
+                @Override public void onPrepared(ModPlayer p) {
                     if (seq != sPlaySeq || p != sPlayer) {
                         try { p.release(); } catch (Throwable ignored) {}
                         return;
@@ -7833,14 +7906,14 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     applyState();
                 }
             });
-            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
-                @Override public void onCompletion(MediaPlayer p) {
+            mp.setOnCompletionListener(new ModPlayer.OnCompletionListener() {
+                @Override public void onCompletion(ModPlayer p) {
                     sPlaying = false;
                     next(true);
                 }
             });
-            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                @Override public boolean onError(MediaPlayer p, int what, int extra) {
+            mp.setOnErrorListener(new ModPlayer.OnErrorListener() {
+                @Override public boolean onError(ModPlayer p, int what, int extra) {
                     sPlaying = false;
                     sPrepared = false;
                     favLog("playLocalTrack onError what=" + what + " extra=" + extra);
@@ -9718,7 +9791,7 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             if (sDataDir == null || sDataDir.isEmpty()) return;
             final File f = new File(sDataDir, "fav.log");
             final StringBuilder sb = new StringBuilder();
-            sb.append("6.5.22 ").append(msg).append((char) 10);
+            sb.append("6.5.22 ").append(sanitizeLog(msg)).append((char) 10);
             final FileOutputStream fo = new FileOutputStream(f, true);
             fo.write(sb.toString().getBytes("UTF-8"));
             fo.close();
@@ -10000,27 +10073,32 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             toast("已添加至「" + qn + "」");
         } else if ("qlist.add.auto".equals(n)) {
             // 6.5.11：换回 6.4.5 —— 直接插到当前播放队列 T 的「当前曲目之后」（下一首播放）
-            final QTrack t = queueTrackFromDisplay(parseInt(v));
-            if (t == null) { toast("没有选中歌曲"); return; }
-            if (sQueueMode == 0) {
-                // 6.7.104：单级模式（合并自协作者 6.6.20 的 ui_queue_mode）——
-                // 行「＋」直接追加到正在播放的队列末尾，不再插到下一首。
-                T.add(t.title);
-                A.add(t.artist);
-                B.add(t.album);
-                P.add("x" + t.src + ":" + t.locator);
-                sPlaylistVersion++;
-                updateControls();
-                if (sQueueView) pushList();
-                toast("已加入播放队列：" + t.title);
+            final int reqIdx = parseInt(v);
+            final QTrack t = queueTrackFromDisplay(reqIdx);
+            if (t == null) {
+                // 6.7.130：加不到时把现场写进日志（否则只能猜）
+                favLog("addNext NULL idx=" + reqIdx + " DT=" + DT.size() + " DP=" + DP.size()
+                        + " sSource=" + sSource + " sTab=" + sTab + " sQueueView=" + sQueueView
+                        + " T=" + T.size() + " sIndex=" + sIndex);
+                toast("没有选中歌曲");
                 return;
             }
+            favLog("addNext req idx=" + reqIdx + " src=" + t.src + " loc=" + t.locator
+                    + " title=" + t.title + " mode=" + sQueueMode + " sIndex=" + sIndex
+                    + " T=" + T.size() + " P=" + P.size() + " DT=" + DT.size()
+                    + " sSource=" + sSource);
+            // 6.7.133：行「＋」就是「加到下一首」——不分队列模式，一律插到当前曲之后。
+            // 6.7.104 曾把单级模式改成「追加到队尾」，于是设了单级的用户点「＋」定不下歌
+            // （fav.log: addNext req ... mode=0 → appended(mode0) at=41），已改回。
             final int at = Math.min(T.size(), Math.max(0, sIndex + 1));
             T.add(at, t.title);
             A.add(at, t.artist);
             B.add(at, t.album);
             P.add(at, "x" + t.src + ":" + t.locator);
             sPlaylistVersion++;   // 6.5.88：插歌后作废在途的续接结果
+            favLog("addNext inserted at=" + at + " token="
+                    + (at < P.size() ? P.get(at) : "<oob>") + " T=" + T.size()
+                    + " sIndex=" + sIndex);
             updateControls();
             if (sQueueView) pushList();
             toast("已加到下一首：" + t.title);
@@ -10159,12 +10237,12 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                         final File f = files.get(i);
                         if (f == null || !f.isFile()) continue;
                         zo.putNextEntry(new java.util.zip.ZipEntry(f.getName()));
-                        zo.write(redact(readText(f, 4000000)).getBytes("UTF-8"));
+                        zo.write(sanitizeLog(redact(readText(f, 4000000))).getBytes("UTF-8"));
                         zo.closeEntry();
                         count++;
                     }
                     zo.putNextEntry(new java.util.zip.ZipEntry("README.txt"));
-                    zo.write(("沉浸播放诊断日志包。已把已知的账号凭据串替换成 ***，但日志里仍有接口响应片段，"
+                    zo.write(("沉浸播放诊断日志包。6.7.131 起写入时已脱敏（邮箱、URL 中的令牌参数、酷狗账号数字已换成 ***），但日志里仍有接口响应片段与歌名，"
                             + "请勿公开传播。\n").getBytes("UTF-8"));
                     zo.closeEntry();
                     zo.close();
@@ -10947,7 +11025,9 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                     }
                     break;
                 }
-                kgAddSongs(src, list, page, seen);
+                final int add2 = kgAddSongs(src, list, page, seen);
+                favLog("kgTracksByListid src=" + src + " listid=" + listid + " pg=" + pg
+                        + " rows=" + list.length() + " add=" + add2 + " total=" + page.t.size());
                 if (list.length() < 200) break;
             }
         } catch (Throwable t) { favLog("kgTracksByListid ERR src=" + src + " listid=" + listid + " " + t); }
@@ -10958,15 +11038,15 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         String token = kgTokenFor(src);
         if (token.isEmpty()) return page;
         final java.util.HashSet<String> seen = new java.util.HashSet<>();
-        // 6.7.30：三条腿，任一条拿到曲目就收工
-        // ① 直连 pubsongs（原来这条）② 网关 /playlist/track/all（上游同一个接口，兜路由）
-        // ③ 数字 listid。全部为空就把三路的诊断都留在 fav.log 里。
-        kgTracksByGid(src, "/pubsongs/v2/get_other_list_file_nofilt", id, page, seen);
+        // 6.7.128：先走数字 listid 的 /v4/get_list_all_file（md3Music 就这样：listid 优先，page 1..N 每页 200）。
+        // 以前先走 global_collection_id 的 /pubsongs/v2/get_other_list_file_nofilt，
+        // 那个接口对「收藏的别人的歌单」只回 96 首就不给了，我们见非空就收工
+        // → 400 多首的歌单只显示 96 首（用户实报）。
+        final String lid = sKgListidByGid.get(id);
+        if (lid != null && !lid.isEmpty()) kgTracksByListid(src, lid, page, seen);
+        if (page.t.isEmpty()) kgTracksByGid(src, "/pubsongs/v2/get_other_list_file_nofilt", id, page, seen);
         if (page.t.isEmpty()) kgTracksByGid(src, "/playlist/track/all", id, page, seen);
-        if (page.t.isEmpty()) {
-            final String lid = sKgListidByGid.get(id);
-            if (lid != null && !lid.isEmpty()) kgTracksByListid(src, lid, page, seen);
-        }
+        favLog("kgPlaylistTracks src=" + src + " id=" + id + " listid=" + lid + " n=" + page.t.size());
         if (page.t.isEmpty()) {
             favLog("kgPlaylistTracks ALLEMPTY src=" + src + " id=" + id + " listid=" + sKgListidByGid.get(id));
         }
@@ -11101,22 +11181,33 @@ private static byte[] ytHttpBytes(String url) throws Exception {
     }
 
     /** 6.6.2：在歌单内容里找这首歌的 playlist item uid。 */
+    /** 6.7.132：在歌单内容里找这首歌的 playlist item uid。
+     *  之前永远 no-uid 的原因（已核实：两个开源 pathfinder 客户端结论一致）：
+     *  fetchPlaylistContents 返回的 item 形状是
+     *      { uid, addedAt, itemV2: { data: { uri: "spotify:track:..." } } }
+     *  uid 在 item 这一层、uri 在 itemV2.data 里，**不在同一个对象**；
+     *  旧代码要求「同一 JSONObject 里既有 uri 又有 uid」→ 永远匹配不上 → 取消收藏必失败。
+     *  另外旧代码「本页没出现目标就 break」，目标在第 2 页时也取不到。两处一并改掉。 */
     private static String spPlaylistUidOf(String playlistId, String trackId) throws Exception {
         final String want = "spotify:track:" + trackId;
-        for (int off = 0; off < 500; off += 100) {
+        for (int off = 0; off < 1000; off += 100) {
             final String vars = "{\"uri\":\"spotify:playlist:" + playlistId + "\",\"offset\":" + off
                     + ",\"limit\":100,\"includeEpisodeContentRatingsV2\":false}";
             final JSONObject d = spGqlChecked("fetchPlaylistContents", vars,
                     "5c94045b048151be305a86df3e5c339309cbe07082e2f7975dbf14b055b06e6b");
             final String u = spFindUidForUri(d, want, 0);
             if (u != null && !u.isEmpty()) return u;
-            if (d.toString().indexOf(want) < 0) break;
+            // 这一页连一首 track 都没有 → 到头了（旧代码按「本页没出现目标」提前 break）
+            if (d.toString().indexOf("\"spotify:track:") < 0) break;
         }
+        favLog("spPlaylistUidOf no-uid pl=" + playlistId + " tr=" + trackId);
         return "";
     }
 
+    /** 找目标 uri 对应的 playlist item uid：uid 和 uri 不在同一层，
+     *  所以看「有 uid 的那层子树上有没有目标 uri」。 */
     private static String spFindUidForUri(Object node, String wantUri, int depth) {
-        if (node == null || depth > 22) return "";
+        if (node == null || depth > 24) return "";
         try {
             if (node instanceof JSONArray) {
                 final JSONArray a = (JSONArray) node;
@@ -11126,10 +11217,8 @@ private static byte[] ytHttpBytes(String url) throws Exception {
                 }
             } else if (node instanceof JSONObject) {
                 final JSONObject o = (JSONObject) node;
-                if (wantUri.equals(o.optString("uri", ""))) {
-                    final String uid = o.optString("uid", "");
-                    if (!uid.isEmpty()) return uid;
-                }
+                final String uid = o.optString("uid", "");
+                if (!uid.isEmpty() && spSubtreeHasUri(o, wantUri, 0)) return uid;
                 final JSONArray keys = o.names();
                 if (keys != null) for (int i = 0; i < keys.length(); i++) {
                     final Object v = o.opt(keys.optString(i));
@@ -11141,6 +11230,29 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             }
         } catch (Throwable ignored) {}
         return "";
+    }
+
+    private static boolean spSubtreeHasUri(Object node, String wantUri, int depth) {
+        if (node == null || depth > 12) return false;
+        try {
+            if (node instanceof JSONObject) {
+                final JSONObject o = (JSONObject) node;
+                if (wantUri.equals(o.optString("uri", ""))) return true;
+                final JSONArray keys = o.names();
+                if (keys != null) for (int i = 0; i < keys.length(); i++) {
+                    final Object v = o.opt(keys.optString(i));
+                    if (v instanceof JSONObject || v instanceof JSONArray) {
+                        if (spSubtreeHasUri(v, wantUri, depth + 1)) return true;
+                    }
+                }
+            } else if (node instanceof JSONArray) {
+                final JSONArray a = (JSONArray) node;
+                for (int i = 0; i < a.length(); i++) {
+                    if (spSubtreeHasUri(a.opt(i), wantUri, depth + 1)) return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     private static final java.util.HashMap<String, java.util.HashSet<String>> sSpPlCache =
@@ -11699,10 +11811,30 @@ private static byte[] ytHttpBytes(String url) throws Exception {
         applyState();
     }
 
-    private static void applyPlayerVolume(MediaPlayer p) {
+    private static void applyPlayerVolume(ModPlayer p) {
         if (p == null) return;
         final float g = Math.max(0.0f, Math.min(1.0f, sVolume / 100f));
         try { p.setVolume(g, g); } catch (Throwable ignored) {}
+    }
+
+    /** 6.7.129：自写播放内核（PcmPlayer）写日志用（同 sp_login.log）。 */
+    static void pcmLog(String s) {
+        try { spDiag(s); } catch (Throwable ignored) {}
+    }
+
+    /** 6.7.129：切换混响开关后立即换引擎重开当前曲（保留播放位置）。 */
+    private static void reverbRestart() {
+        try {
+            if (sPlayer == null || T.isEmpty() || sIndex < 0 || sIndex >= T.size()) return;
+            if (!sPlaying) return;
+            try { if (sPrepared) sPos = sPlayer.getCurrentPosition(); } catch (Throwable ignored) {}
+            sResumeIdx = sIndex;
+            sResumePos = Math.max(0, sPos);
+            spDiag("reverb restart idx=" + sIndex + " at=" + sResumePos);
+            playIndex(sIndex);
+        } catch (Throwable t) {
+            spDiag("reverb restart EX " + t);
+        }
     }
 
     private static void prev() {
@@ -14520,7 +14652,18 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             }
             else if ("alpha".equals(n) || "alpha.cycle".equals(n)) { sAlpha = parseInt(v); updateControls(); }
             else if ("guiGate".equals(n)) { sGuiGate = "1".equals(v); UiShell.setGuiGate(sGuiGate ? 1 : 0); }
-            else if ("reverb.toggle".equals(n)) { sReverb = "1".equals(v); UiShell.setMineToggles(sReverb, sUpload, sMiniOff); }
+            else if ("reverb.toggle".equals(n)) {
+                sReverb = "1".equals(v);
+                UiShell.setMineToggles(sReverb, sUpload, sMiniOff);
+                ModPlayer.setReverb(sReverb, sReverbAmt);
+                spDiag("reverb toggle=" + (sReverb ? 1 : 0) + " amt=" + sReverbAmt);
+                reverbRestart();
+            }
+            else if ("reverbamt".equals(n)) {
+                sReverbAmt = clampPct(parseInt(v));
+                ModPlayer.setReverb(sReverb, sReverbAmt);
+                if (sPlayer != null) sPlayer.setReverbAmountLive(sReverbAmt);
+            }
             else if ("upload.toggle".equals(n)) { sUpload = "1".equals(v); UiShell.setMineToggles(sReverb, sUpload, sMiniOff); }
             else if ("mini.toggle".equals(n)) { sMiniOff = "1".equals(v); UiShell.setMineToggles(sReverb, sUpload, sMiniOff); }
             else if ("minicover.toggle".equals(n)) { sMiniCover = "1".equals(v); UiShell.setMiniCover(sMiniCover); }
@@ -14681,7 +14824,8 @@ private static byte[] ytHttpBytes(String url) throws Exception {
             else { /* UI 本地状态动作，无需后端 */ }
             if ("volume".equals(n) || "playmode".equals(n) || "toggle.loop".equals(n)
                     || "alpha".equals(n) || "alpha.cycle".equals(n) || "guiGate".equals(n)
-                    || "reverb.toggle".equals(n) || "upload.toggle".equals(n)
+                    || "reverb.toggle".equals(n) || "reverbamt".equals(n)
+                    || "upload.toggle".equals(n)
                     || "mini.toggle".equals(n) || "minicover.toggle".equals(n) || "autoPlay".equals(n)
                     || "continueOutsideWorld".equals(n) || "language".equals(n) || "translang".equals(n)
                     || "lang".equals(n)
